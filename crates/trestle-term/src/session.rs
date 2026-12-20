@@ -61,6 +61,12 @@ impl EventListener for PtyReplies {
     }
 }
 
+fn with_default_term(mut env: HashMap<String, String>) -> HashMap<String, String> {
+    env.entry("TERM".to_owned())
+        .or_insert_with(|| "xterm-256color".to_owned());
+    env
+}
+
 pub struct Session {
     term: Arc<FairMutex<Term<PtyReplies>>>,
     notifier: Notifier,
@@ -73,7 +79,7 @@ impl Session {
             shell: config.command,
             working_directory: config.working_directory,
             drain_on_exit: true,
-            env: config.env,
+            env: with_default_term(config.env),
         };
         let pty = tty::new(&options, window_size(COLUMNS, LINES), 0)?;
         let replies = PtyReplies::default();
@@ -135,5 +141,22 @@ impl Session {
                     .to_owned()
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_term_is_xterm_256color() {
+        let env = with_default_term(HashMap::new());
+        assert_eq!(env.get("TERM").map(String::as_str), Some("xterm-256color"));
+    }
+
+    #[test]
+    fn caller_supplied_term_is_kept() {
+        let env = with_default_term(HashMap::from([("TERM".to_owned(), "screen".to_owned())]));
+        assert_eq!(env.get("TERM").map(String::as_str), Some("screen"));
     }
 }
