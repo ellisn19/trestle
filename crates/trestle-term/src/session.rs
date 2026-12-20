@@ -10,6 +10,7 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::tty::{self, Options, Shell};
+use alacritty_terminal::vte::ansi::Color;
 
 const LINES: usize = 24;
 const COLUMNS: usize = 80;
@@ -75,6 +76,12 @@ impl Session {
 
     pub fn send_input(&self, bytes: &[u8]) {
         self.notifier.notify(bytes.to_vec());
+    }
+
+    pub fn cell(&self, line: usize, column: usize) -> (char, Color) {
+        let term = self.term.lock();
+        let cell = &term.grid()[Line(line as i32)][Column(column)];
+        (cell.c, cell.fg)
     }
 
     pub fn screen_lines(&self) -> Vec<String> {

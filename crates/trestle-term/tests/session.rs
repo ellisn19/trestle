@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Session, SessionConfig, Shell};
+use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell};
 
 fn test_home() -> PathBuf {
     let nanos = SystemTime::now()
@@ -85,4 +85,18 @@ fn keyboard_input_reaches_the_session() {
         lines.iter().any(|line| line == "got:hello"),
         "screen: {lines:?}"
     );
+}
+
+#[test]
+fn colour_output_is_kept_in_the_grid() {
+    let session = Session::spawn(SessionConfig {
+        command: sh("printf '\\033[31mred\\033[0m\\n'; echo TRESTLE_DONE_3"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    wait_for_marker(&session, "TRESTLE_DONE_3");
+
+    assert_eq!(session.cell(0, 0), ('r', Color::Named(NamedColor::Red)));
 }
