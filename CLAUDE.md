@@ -23,7 +23,7 @@ trestle-term and trestle-cli depend on trestle-core.
 
 ## Commands
 
-Run these from the repo root. They are the same checks CI runs on a macOS runner for every push and pull request to `main`:
+Run `scripts/check.sh` from the repo root before every push. It runs:
 
 ```
 cargo fmt --all -- --check
@@ -31,7 +31,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-Warnings fail the build, so fix clippy warnings rather than adding flags or attributes to get past them. The toolchain is `stable` with rustfmt and clippy, set in rust-toolchain.toml.
+There is no CI. Warnings fail the build, so fix clippy warnings rather than adding flags or attributes to get past them. The toolchain is `stable` with rustfmt and clippy, set in rust-toolchain.toml.
 
 ## Versioning
 

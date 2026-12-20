@@ -29,9 +29,9 @@ crates/
 - **Fixtures** live in `crates/<crate>/tests/fixtures/`. Conformance inputs are raw byte files (`.bin`) with a matching expected-state file (`.expected.txt` or a Rust table in the test). Fixtures are checked in and never generated at test time. A fixture gets a one-line comment in the test that uses it saying what it covers.
 - **trestle-app** has no pixel tests. Its logic is pushed down into `trestle-core` so it is covered by unit tests.
 
-## What runs in CI
+## What runs before a push
 
-CI runs on a macOS runner for every push and pull request to `main`:
+Run `scripts/check.sh` on this Mac. It runs, in order:
 
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
@@ -39,7 +39,9 @@ CI runs on a macOS runner for every push and pull request to `main`:
 
 Warnings fail the build. A test that is skipped or marked `#[ignore]` needs a reason in a comment next to it.
 
-**Manual only:** GPUI visual checks, vttest, and anything that needs a display or a person watching. None of these run in CI.
+The project does not use GitHub Actions. Tests run locally only, on macOS, because `trestle-app` needs macOS to build.
+
+**Manual only:** GPUI visual checks, vttest, and anything that needs a display or a person watching.
 
 ## Keeping PTY tests stable
 
