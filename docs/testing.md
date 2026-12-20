@@ -92,6 +92,23 @@ Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or r
 
 **Result (2026-12-19, commit 945d999):** all six steps passed. Claude ran them through System Events and screen captures. Step 2 read `33 94` at the default size. In step 4 the window was resized to 1000x700, `top` redrew to the new width, and `stty size` then read `37 118`. Step 5 failed on the earlier build: closing the window left the process running. Commit 945d999 quits the app when its last window closes, and the process now exits. In step 6, `seq 1 200` scrolled up about 20 lines with ten wheel notches, and a key press jumped back to the bottom. The shrink-clipping limitation above was not re-tested.
 
+## Vertical tabs check (issue #2)
+
+Run by hand after changes to the sidebar, session list, or shortcut code. Record the result below with the date and commit.
+
+1. Start the app. Expect one sidebar entry with the shell name, selected.
+2. Press Cmd+T. Expect a second entry, selected, with a new shell.
+3. Press Cmd+1. Expect the first entry selected and its output shown.
+4. Press Cmd+W. Expect the selected entry removed and the other session shown.
+5. Type `exit` in a session with another session open. Expect its entry removed and the app still running. Close the last session with Cmd+W. Expect the app to quit (`pgrep -fl trestle-app` finds nothing).
+6. Create two sessions with different output, then click the first sidebar entry. Expect only the first session's output shown.
+
+**Result (2026-12-19, commit 0e89ded):** steps 1–4 passed. Steps were sent through System Events and checked with screen captures.
+
+**Result (2026-12-19, commit fc399ef):** step 5 passed. The app stayed up after `exit` and quit after Cmd+W closed the last session.
+
+**Not yet run:** step 6. The automated click did not reach the sidebar, so this check still needs a manual click.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
