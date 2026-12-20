@@ -133,6 +133,14 @@ impl Trestle {
     fn is_empty(&self) -> bool {
         self.sessions.entries().is_empty()
     }
+
+    fn close_all(&mut self) {
+        while let Some(id) = self.sessions.entries().first().map(|entry| entry.id()) {
+            if let Some(session) = self.sessions.close(id) {
+                session.close();
+            }
+        }
+    }
 }
 
 impl Render for Trestle {
@@ -383,6 +391,11 @@ fn main() {
                 });
                 let focus_handle = view.read(cx).focus_handle.clone();
                 window.focus(&focus_handle, cx);
+                let weak_view = view.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    let _ = weak_view.update(cx, |this: &mut Trestle, _| this.close_all());
+                    true
+                });
                 view
             },
         )
