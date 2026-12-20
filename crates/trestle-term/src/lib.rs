@@ -1,7 +1,9 @@
+mod input;
 mod render;
 mod session;
 
-pub use render::{Run, runs};
+pub use input::{Key, key_bytes};
+pub use render::{Run, colour_value, grid_size, runs};
 
 pub use alacritty_terminal::term::{Config, Term};
 pub use alacritty_terminal::tty::Shell;
