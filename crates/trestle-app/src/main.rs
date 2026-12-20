@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Keystroke, Render, ScrollDelta,
-    ScrollEvent, Window, WindowBounds, WindowOptions, div, font, prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Keystroke, MouseButton,
+    MouseDownEvent, Render, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div,
+    font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -13,6 +14,7 @@ use trestle_term::{
 
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
+const SIDEBAR_WIDTH: f32 = 160.0;
 
 fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     let modifiers = keystroke.modifiers;
@@ -58,6 +60,13 @@ impl Trestle {
     fn selected(&self) -> Option<&Session> {
         self.sessions.selected().map(|entry| entry.value())
     }
+
+    fn select(&mut self, index: usize) {
+        if self.sessions.select(index) {
+            self.size = (0, 0);
+            self.scroll_remainder = 0.0;
+        }
+    }
 }
 
 impl Render for Trestle {
@@ -71,7 +80,7 @@ impl Render for Trestle {
         );
         let viewport = window.viewport_size();
         let grid = grid_size(
-            f32::from(viewport.width),
+            f32::from(viewport.width) - SIDEBAR_WIDTH,
             f32::from(viewport.height),
             cell_width,
             LINE_HEIGHT,
@@ -99,6 +108,27 @@ impl Render for Trestle {
                         .child(run.text)
                 }))
         });
+        let selected_id = self.sessions.selected().map(|entry| entry.id());
+        let sidebar = self
+            .sessions
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_color(rgb(0xdddddd))
+                    .when(selected_id == Some(entry.id()), |row| row.bg(rgb(0x3a3a3a)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                            this.select(index);
+                            cx.notify();
+                        }),
+                    )
+                    .child(entry.name().to_owned())
+            });
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
@@ -128,13 +158,21 @@ impl Render for Trestle {
                 }
             }))
             .flex()
-            .flex_col()
             .size_full()
             .bg(rgb(0x202020))
             .font_family("Menlo")
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
-            .children(rows)
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .w(px(SIDEBAR_WIDTH))
+                    .h_full()
+                    .bg(rgb(0x181818))
+                    .children(sidebar),
+            )
+            .child(div().flex().flex_col().flex_1().h_full().children(rows))
     }
 }
 
