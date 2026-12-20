@@ -7,7 +7,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Key, Session, SessionConfig, colour_value, default_name, grid_size, key_bytes, runs,
+    Key, Session, SessionConfig, SessionList, colour_value, default_name, grid_size, key_bytes,
+    runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -47,10 +48,16 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
 }
 
 struct Trestle {
-    session: Session,
+    sessions: SessionList<Session>,
     focus_handle: FocusHandle,
     size: (usize, usize),
     scroll_remainder: f32,
+}
+
+impl Trestle {
+    fn selected(&self) -> Option<&Session> {
+        self.sessions.selected().map(|entry| entry.value())
+    }
 }
 
 impl Render for Trestle {
@@ -70,15 +77,18 @@ impl Render for Trestle {
             LINE_HEIGHT,
         );
         if grid != self.size {
-            self.session.resize(
-                grid.0,
-                grid.1,
-                cell_width.round() as u16,
-                LINE_HEIGHT.round() as u16,
-            );
+            if let Some(session) = self.sessions.selected_value_mut() {
+                session.resize(
+                    grid.0,
+                    grid.1,
+                    cell_width.round() as u16,
+                    LINE_HEIGHT.round() as u16,
+                );
+            }
             self.size = grid;
         }
-        let rows = self.session.rows().into_iter().map(|row| {
+        let screen = self.selected().map(Session::rows).unwrap_or_default();
+        let rows = screen.into_iter().map(|row| {
             div()
                 .flex()
                 .whitespace_nowrap()
@@ -92,11 +102,13 @@ impl Render for Trestle {
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                let application_cursor = this.session.application_cursor();
+                let Some(session) = this.selected() else {
+                    return;
+                };
                 if let Some(bytes) = key_from_keystroke(&event.keystroke)
-                    .and_then(|key| key_bytes(key, application_cursor))
+                    .and_then(|key| key_bytes(key, session.application_cursor()))
                 {
-                    this.session.send_input(&bytes);
+                    session.send_input(&bytes);
                     cx.notify();
                 }
             }))
@@ -109,7 +121,9 @@ impl Render for Trestle {
                 let whole = this.scroll_remainder.trunc();
                 this.scroll_remainder -= whole;
                 if whole != 0.0 {
-                    this.session.scroll(whole as i32);
+                    if let Some(session) = this.selected() {
+                        session.scroll(whole as i32);
+                    }
                     cx.notify();
                 }
             }))
@@ -146,9 +160,21 @@ fn main() {
                                 .timer(Duration::from_millis(16))
                                 .await;
                             let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                if this.session.has_exited() {
+                                let exited = this
+                                    .sessions
+                                    .entries()
+                                    .iter()
+                                    .any(|entry| entry.value().has_exited());
+                                let output = this
+                                    .sessions
+                                    .entries()
+                                    .iter()
+                                    .filter(|entry| entry.value().take_output())
+                                    .count()
+                                    > 0;
+                                if exited {
                                     cx.quit();
-                                } else if this.session.take_output() {
+                                } else if output {
                                     cx.notify();
                                 }
                             });
@@ -166,8 +192,10 @@ fn main() {
                         env: HashMap::new(),
                     })
                     .expect("start a terminal session");
+                    let mut sessions = SessionList::new();
+                    sessions.add(session.name().to_owned(), session);
                     Trestle {
-                        session,
+                        sessions,
                         focus_handle: cx.focus_handle(),
                         size: (0, 0),
                         scroll_remainder: 0.0,

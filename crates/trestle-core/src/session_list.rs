@@ -53,6 +53,11 @@ impl<T> SessionList<T> {
         self.selected.map(|index| &self.entries[index])
     }
 
+    pub fn selected_value_mut(&mut self) -> Option<&mut T> {
+        let index = self.selected?;
+        Some(&mut self.entries[index].value)
+    }
+
     pub fn select(&mut self, index: usize) -> bool {
         if index < self.entries.len() {
             self.selected = Some(index);
@@ -111,6 +116,16 @@ mod tests {
         let mut list = three();
         assert!(list.select(1));
         assert_eq!(list.selected().map(|entry| *entry.value()), Some("second"));
+    }
+
+    #[test]
+    fn selected_value_mut_changes_the_selected_session() {
+        let mut list = SessionList::new();
+        list.add("zsh".to_owned(), 1);
+        list.add("npm".to_owned(), 2);
+        *list.selected_value_mut().expect("selection") += 10;
+        assert_eq!(list.selected().map(|entry| *entry.value()), Some(12));
+        assert_eq!(list.entries()[0].value(), &1);
     }
 
     #[test]
