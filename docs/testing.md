@@ -82,7 +82,7 @@ Run through this before each release and after changes to rendering or the windo
 Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or resize code. Record the result below with the date and commit.
 
 1. Build and start the app: `cargo build -p trestle-app`, then `./target/debug/trestle-app` from the repo root. Expect one 800x600 window with a shell prompt.
-2. Type `stty size` and press Enter. Expect `33 100`: the window opens at 800x600 and the session takes the rows and columns that fit it.
+2. Type `stty size` and press Enter. Expect 33 rows and a column count equal to the window width divided by the Menlo advance width at 14 pt, rounded down. The column count depends on the font metrics, so it is not a fixed 100.
 3. Type `top` and press Enter. Expect the header and process list drawn across the window, with columns lined up and no leftover prompt text.
 4. Drag a window corner to resize it while `top` runs. Expect `top` to redraw to fill the new window. Press `q` to quit `top`, then run `stty size` again. Expect the new rows and columns.
 5. Close the window. Expect the window to close and no `trestle-app` process left running (`pgrep -fl trestle-app`).

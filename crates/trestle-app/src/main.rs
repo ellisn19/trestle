@@ -52,19 +52,40 @@ fn named_rgb(named: NamedColor) -> u32 {
     }
 }
 
+fn indexed_rgb(index: u8) -> u32 {
+    const CUBE_LEVELS: [u32; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
+    match index {
+        0..=15 => named_rgb(ANSI_COLOURS[usize::from(index)]),
+        16..=231 => {
+            let cube = u32::from(index - 16);
+            let red = CUBE_LEVELS[(cube / 36) as usize];
+            let green = CUBE_LEVELS[(cube / 6 % 6) as usize];
+            let blue = CUBE_LEVELS[(cube % 6) as usize];
+            (red << 16) | (green << 8) | blue
+        }
+        232..=255 => {
+            let level = 8 + 10 * u32::from(index - 232);
+            (level << 16) | (level << 8) | level
+        }
+    }
+}
+
 fn colour_rgb(colour: Color) -> u32 {
     match colour {
         Color::Spec(spec) => {
             (u32::from(spec.r) << 16) | (u32::from(spec.g) << 8) | u32::from(spec.b)
         }
         Color::Named(named) => named_rgb(named),
-        Color::Indexed(index) => ANSI_COLOURS
-            .get(usize::from(index))
-            .map_or(DEFAULT_FOREGROUND, |named| named_rgb(*named)),
+        Color::Indexed(index) => indexed_rgb(index),
     }
 }
 
-fn key_bytes(keystroke: &Keystroke) -> Option<Vec<u8>> {
+fn arrow(final_byte: u8, application_cursor: bool) -> Vec<u8> {
+    let introducer = if application_cursor { b'O' } else { b'[' };
+    vec![0x1b, introducer, final_byte]
+}
+
+fn key_bytes(keystroke: &Keystroke, application_cursor: bool) -> Option<Vec<u8>> {
     let modifiers = keystroke.modifiers;
     if modifiers.platform {
         return None;
@@ -72,12 +93,18 @@ fn key_bytes(keystroke: &Keystroke) -> Option<Vec<u8>> {
     match keystroke.key.as_str() {
         "enter" => Some(b"\r".to_vec()),
         "backspace" => Some(vec![0x7f]),
+        "tab" if modifiers.shift => Some(b"\x1b[Z".to_vec()),
         "tab" => Some(b"\t".to_vec()),
         "escape" => Some(vec![0x1b]),
-        "up" => Some(b"\x1b[A".to_vec()),
-        "down" => Some(b"\x1b[B".to_vec()),
-        "right" => Some(b"\x1b[C".to_vec()),
-        "left" => Some(b"\x1b[D".to_vec()),
+        "delete" => Some(b"\x1b[3~".to_vec()),
+        "home" => Some(b"\x1b[H".to_vec()),
+        "end" => Some(b"\x1b[F".to_vec()),
+        "pageup" => Some(b"\x1b[5~".to_vec()),
+        "pagedown" => Some(b"\x1b[6~".to_vec()),
+        "up" => Some(arrow(b'A', application_cursor)),
+        "down" => Some(arrow(b'B', application_cursor)),
+        "right" => Some(arrow(b'C', application_cursor)),
+        "left" => Some(arrow(b'D', application_cursor)),
         key if modifiers.control && key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() => {
             Some(vec![key.as_bytes()[0].to_ascii_lowercase() & 0x1f])
         }
@@ -131,7 +158,8 @@ impl Render for Trestle {
         div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, _cx| {
-                if let Some(bytes) = key_bytes(&event.keystroke) {
+                let application_cursor = this.session.application_cursor();
+                if let Some(bytes) = key_bytes(&event.keystroke, application_cursor) {
                     this.session.send_input(&bytes);
                 }
             }))
@@ -205,6 +233,16 @@ mod tests {
     }
 
     #[test]
+    fn indexed_colour_in_the_cube_is_computed() {
+        assert_eq!(colour_rgb(Color::Indexed(196)), 0xff0000);
+    }
+
+    #[test]
+    fn indexed_grey_ramp_is_computed() {
+        assert_eq!(colour_rgb(Color::Indexed(232)), 0x080808);
+    }
+
+    #[test]
     fn grid_holds_only_whole_cells() {
         assert_eq!(grid_size(800.0, 600.0, 8.0, 18.0), (100, 33));
     }
@@ -225,7 +263,7 @@ mod tests {
     #[test]
     fn printable_key_sends_its_character() {
         let stroke = keystroke("a", Some("a"), Modifiers::default());
-        assert_eq!(key_bytes(&stroke), Some(b"a".to_vec()));
+        assert_eq!(key_bytes(&stroke, false), Some(b"a".to_vec()));
     }
 
     #[test]
@@ -238,19 +276,44 @@ mod tests {
                 ..Modifiers::default()
             },
         );
-        assert_eq!(key_bytes(&stroke), Some(vec![0x03]));
+        assert_eq!(key_bytes(&stroke, false), Some(vec![0x03]));
     }
 
     #[test]
     fn enter_sends_carriage_return() {
         let stroke = keystroke("enter", Some("\n"), Modifiers::default());
-        assert_eq!(key_bytes(&stroke), Some(b"\r".to_vec()));
+        assert_eq!(key_bytes(&stroke, false), Some(b"\r".to_vec()));
     }
 
     #[test]
     fn up_arrow_sends_csi_a() {
         let stroke = keystroke("up", None, Modifiers::default());
-        assert_eq!(key_bytes(&stroke), Some(b"\x1b[A".to_vec()));
+        assert_eq!(key_bytes(&stroke, false), Some(b"\x1b[A".to_vec()));
+    }
+
+    #[test]
+    fn up_arrow_sends_ss3_in_application_cursor_mode() {
+        let stroke = keystroke("up", None, Modifiers::default());
+        assert_eq!(key_bytes(&stroke, true), Some(b"\x1bOA".to_vec()));
+    }
+
+    #[test]
+    fn delete_sends_its_tilde_sequence() {
+        let stroke = keystroke("delete", None, Modifiers::default());
+        assert_eq!(key_bytes(&stroke, false), Some(b"\x1b[3~".to_vec()));
+    }
+
+    #[test]
+    fn shift_tab_sends_backtab() {
+        let stroke = keystroke(
+            "tab",
+            None,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(key_bytes(&stroke, false), Some(b"\x1b[Z".to_vec()));
     }
 
     #[test]
@@ -263,6 +326,6 @@ mod tests {
                 ..Modifiers::default()
             },
         );
-        assert_eq!(key_bytes(&stroke), None);
+        assert_eq!(key_bytes(&stroke, false), None);
     }
 }

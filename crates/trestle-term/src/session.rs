@@ -9,7 +9,7 @@ use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, 
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::{Config, Term};
+use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::Color;
 
@@ -70,7 +70,7 @@ fn with_default_term(mut env: HashMap<String, String>) -> HashMap<String, String
 pub struct Session {
     term: Arc<FairMutex<Term<PtyReplies>>>,
     notifier: Notifier,
-    reader: JoinHandle<(EventLoop<Pty, PtyReplies>, State)>,
+    reader: Option<JoinHandle<(EventLoop<Pty, PtyReplies>, State)>>,
 }
 
 impl Session {
@@ -105,7 +105,7 @@ impl Session {
         Ok(Self {
             term,
             notifier,
-            reader,
+            reader: Some(reader),
         })
     }
 
@@ -118,9 +118,8 @@ impl Session {
         self.term.lock().resize(Size { lines, columns });
     }
 
-    pub fn close(self) {
-        let _ = self.notifier.0.send(Msg::Shutdown);
-        let _ = self.reader.join();
+    pub fn application_cursor(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::APP_CURSOR)
     }
 
     pub fn cell(&self, line: usize, column: usize) -> (char, Color) {
@@ -156,6 +155,15 @@ impl Session {
                     .to_owned()
             })
             .collect()
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        let _ = self.notifier.0.send(Msg::Shutdown);
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 
