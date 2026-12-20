@@ -2,9 +2,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Keystroke, MouseButton,
-    MouseDownEvent, Render, ScrollDelta, ScrollEvent, Window, WindowBounds, WindowOptions, div,
-    font, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, FocusHandle, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, Window, WindowBounds,
+    WindowOptions, actions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -49,6 +49,25 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     Some(key)
 }
 
+actions!(trestle, [NewSession, CloseSession]);
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = trestle, no_json)]
+struct SelectSession {
+    index: usize,
+}
+
+fn spawn_shell() -> Option<Session> {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    Session::spawn(SessionConfig {
+        name: default_name(&shell),
+        command: None,
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .ok()
+}
+
 struct Trestle {
     sessions: SessionList<Session>,
     focus_handle: FocusHandle,
@@ -61,10 +80,28 @@ impl Trestle {
         self.sessions.selected().map(|entry| entry.value())
     }
 
+    fn reset_view(&mut self) {
+        self.size = (0, 0);
+        self.scroll_remainder = 0.0;
+    }
+
     fn select(&mut self, index: usize) {
         if self.sessions.select(index) {
-            self.size = (0, 0);
-            self.scroll_remainder = 0.0;
+            self.reset_view();
+        }
+    }
+
+    fn new_session(&mut self) {
+        if let Some(session) = spawn_shell() {
+            self.sessions.add(session.name().to_owned(), session);
+            self.reset_view();
+        }
+    }
+
+    fn close_selected(&mut self) {
+        if let Some(id) = self.sessions.selected().map(|entry| entry.id()) {
+            self.sessions.close(id);
+            self.reset_view();
         }
     }
 }
@@ -131,6 +168,18 @@ impl Render for Trestle {
             });
         div()
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &NewSession, _window, cx| {
+                this.new_session();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
+                this.close_selected();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
+                this.select(action.index);
+                cx.notify();
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 let Some(session) = this.selected() else {
                     return;
@@ -184,6 +233,18 @@ fn main() {
             }
         })
         .detach();
+        cx.bind_keys([
+            KeyBinding::new("cmd-t", NewSession, None),
+            KeyBinding::new("cmd-w", CloseSession, None),
+        ]);
+        cx.bind_keys(
+            [
+                "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectSession { index }, None)),
+        );
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
@@ -222,14 +283,7 @@ fn main() {
                         }
                     })
                     .detach();
-                    let shell = std::env::var("SHELL").unwrap_or_default();
-                    let session = Session::spawn(SessionConfig {
-                        name: default_name(&shell),
-                        command: None,
-                        working_directory: None,
-                        env: HashMap::new(),
-                    })
-                    .expect("start a terminal session");
+                    let session = spawn_shell().expect("start a terminal session");
                     let mut sessions = SessionList::new();
                     sessions.add(session.name().to_owned(), session);
                     Trestle {
