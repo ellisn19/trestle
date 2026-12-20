@@ -155,3 +155,21 @@ fn close_ends_the_process_and_returns() {
         .success();
     assert!(!still_running, "child {pid} is still running");
 }
+
+#[test]
+fn cursor_position_reply_is_sent_back_to_the_pty() {
+    let session = Session::spawn(SessionConfig {
+        command: sh(
+            "stty -icanon -echo min 0 time 30; printf '\\033[6n'; reply=$(dd bs=1 count=6 2>/dev/null | tr '\\033' '^'); echo TRESTLE_REPLY:$reply; echo TRESTLE_DONE_6",
+        ),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_DONE_6");
+    assert!(
+        lines.iter().any(|line| line == "TRESTLE_REPLY:^[1;1R"),
+        "screen: {lines:?}"
+    );
+}

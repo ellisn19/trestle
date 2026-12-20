@@ -1,11 +1,11 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
-use alacritty_terminal::event::{Notify, OnResize, VoidListener, WindowSize};
-use alacritty_terminal::event_loop::{EventLoop, Msg, Notifier, State};
+use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
@@ -50,10 +50,21 @@ fn window_size(columns: usize, lines: usize) -> WindowSize {
     }
 }
 
+#[derive(Clone, Default)]
+struct PtyReplies(Arc<OnceLock<EventLoopSender>>);
+
+impl EventListener for PtyReplies {
+    fn send_event(&self, event: Event) {
+        if let (Event::PtyWrite(text), Some(sender)) = (event, self.0.get()) {
+            Notifier(sender.clone()).notify(text.into_bytes());
+        }
+    }
+}
+
 pub struct Session {
-    term: Arc<FairMutex<Term<VoidListener>>>,
+    term: Arc<FairMutex<Term<PtyReplies>>>,
     notifier: Notifier,
-    reader: JoinHandle<(EventLoop<Pty, VoidListener>, State)>,
+    reader: JoinHandle<(EventLoop<Pty, PtyReplies>, State)>,
 }
 
 impl Session {
@@ -65,22 +76,25 @@ impl Session {
             env: config.env,
         };
         let pty = tty::new(&options, window_size(COLUMNS, LINES), 0)?;
+        let replies = PtyReplies::default();
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
             &Size {
                 lines: LINES,
                 columns: COLUMNS,
             },
-            VoidListener,
+            replies.clone(),
         )));
         let event_loop = EventLoop::new(
             term.clone(),
-            VoidListener,
+            replies.clone(),
             pty,
             options.drain_on_exit,
             false,
         )?;
-        let notifier = Notifier(event_loop.channel());
+        let sender = event_loop.channel();
+        let _ = replies.0.set(sender.clone());
+        let notifier = Notifier(sender);
         let reader = event_loop.spawn();
         Ok(Self {
             term,
