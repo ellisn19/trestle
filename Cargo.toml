@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/trestle-core",
+    "crates/trestle-term",
+    "crates/trestle-cli",
+    "crates/trestle-app",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+publish = false

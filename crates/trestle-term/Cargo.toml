@@ -1,0 +1,9 @@
+[package]
+name = "trestle-term"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+alacritty_terminal = "0.26.0"
+trestle-core = { path = "../trestle-core" }
