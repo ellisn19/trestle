@@ -31,6 +31,8 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+A pre-push hook in `.githooks/` runs the same script. Enable it once per clone with `git config core.hooksPath .githooks`.
+
 There is no CI. Warnings fail the build, so fix clippy warnings rather than adding flags or attributes to get past them. The toolchain is `stable` with rustfmt and clippy, set in rust-toolchain.toml.
 
 ## Versioning
