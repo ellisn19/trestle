@@ -3,6 +3,8 @@ name = "trestle-app"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "Trestle GUI placeholder. GPUI is added once Xcode is installed."
+description = "Trestle GUI: native macOS window built with GPUI."
 
 [dependencies]
+gpui = "=0.3.0"
+gpui_platform = "=0.3.0"
