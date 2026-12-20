@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gpui::{
     App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Keystroke, Render, Window,
-    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
+    WindowBounds, WindowOptions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{Color, NamedColor, Session, SessionConfig, runs};
@@ -88,13 +88,39 @@ fn key_bytes(keystroke: &Keystroke) -> Option<Vec<u8>> {
     }
 }
 
+const FONT_SIZE: f32 = 14.0;
+const LINE_HEIGHT: f32 = 18.0;
+
+fn grid_size(width: f32, height: f32, cell_width: f32, cell_height: f32) -> (usize, usize) {
+    let columns = (width / cell_width).floor().max(1.0) as usize;
+    let lines = (height / cell_height).floor().max(1.0) as usize;
+    (columns, lines)
+}
+
 struct Trestle {
     session: Session,
     focus_handle: FocusHandle,
+    size: (usize, usize),
 }
 
 impl Render for Trestle {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let text_system = cx.text_system().clone();
+        let font_id = text_system.resolve_font(&font("Menlo"));
+        let cell_width = text_system
+            .ch_advance(font_id, px(FONT_SIZE))
+            .expect("measure the terminal font");
+        let viewport = window.viewport_size();
+        let grid = grid_size(
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+            f32::from(cell_width),
+            LINE_HEIGHT,
+        );
+        if grid != self.size {
+            self.session.resize(grid.0, grid.1);
+            self.size = grid;
+        }
         let rows = self.session.rows().into_iter().map(|row| {
             div().flex().whitespace_nowrap().children(
                 runs(row)
@@ -114,7 +140,8 @@ impl Render for Trestle {
             .size_full()
             .bg(rgb(0x202020))
             .font_family("Menlo")
-            .text_size(px(14.))
+            .text_size(px(FONT_SIZE))
+            .line_height(px(LINE_HEIGHT))
             .children(rows)
     }
 }
@@ -149,6 +176,7 @@ fn main() {
                     Trestle {
                         session,
                         focus_handle: cx.focus_handle(),
+                        size: (0, 0),
                     }
                 });
                 let focus_handle = view.read(cx).focus_handle.clone();
@@ -174,6 +202,16 @@ mod tests {
     #[test]
     fn default_foreground_is_light_grey() {
         assert_eq!(colour_rgb(Color::Named(NamedColor::Foreground)), 0xe5e5e5);
+    }
+
+    #[test]
+    fn grid_holds_only_whole_cells() {
+        assert_eq!(grid_size(800.0, 600.0, 8.0, 18.0), (100, 33));
+    }
+
+    #[test]
+    fn grid_is_at_least_one_cell() {
+        assert_eq!(grid_size(0.0, 0.0, 8.0, 18.0), (1, 1));
     }
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {

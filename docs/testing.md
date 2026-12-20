@@ -82,12 +82,12 @@ Run through this before each release and after changes to rendering or the windo
 Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or resize code. Record the result below with the date and commit.
 
 1. Build and start the app: `cargo build -p trestle-app`, then `./target/debug/trestle-app` from the repo root. Expect one 800x600 window with a shell prompt.
-2. Type `stty size` and press Enter. Expect `24 80`, the size the session starts with.
+2. Type `stty size` and press Enter. Expect `33 100`: the window opens at 800x600 and the session takes the rows and columns that fit it.
 3. Type `top` and press Enter. Expect the header and process list drawn across the window, with columns lined up and no leftover prompt text.
 4. Drag a window corner to resize it while `top` runs. Expect `top` to redraw to fill the new window. Press `q` to quit `top`, then run `stty size` again. Expect the new rows and columns.
 5. Close the window. Expect the window to close and no `trestle-app` process left running (`pgrep -fl trestle-app`).
 
-**Result:** not run yet. Step 4 is known to fail: the window does not send its size to the session, so the session keeps 24 rows and 80 columns after a resize.
+**Result:** not run yet. The window sends its size to the session on every change, and the grid size is covered by unit tests. The on-screen steps have not been run.
 
 ## Not tested yet
 
