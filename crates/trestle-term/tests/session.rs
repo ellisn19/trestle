@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+use std::process::Command;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -119,4 +121,37 @@ fn resize_reaches_the_pty() {
         "screen: {lines:?}"
     );
     assert_eq!(session.screen_lines().len(), 30);
+}
+
+#[test]
+fn close_ends_the_process_and_returns() {
+    let session = Session::spawn(SessionConfig {
+        command: sh("echo TRESTLE_PID=$$; sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_PID=");
+    let pid = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_PID="))
+        .expect("pid line")
+        .to_owned();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        session.close();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("close returned within 5 seconds");
+
+    let still_running = Command::new("kill")
+        .args(["-0", &pid])
+        .status()
+        .expect("run kill")
+        .success();
+    assert!(!still_running, "child {pid} is still running");
 }
