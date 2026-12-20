@@ -29,7 +29,7 @@ The terminal engine and the UI toolkit are the two choices that are hard to reve
 - GPUI is pre-1.0, so expect breaking changes between releases. The version is pinned, and upgrades are a deliberate step.
 - The build needs full Xcode, not only the Command Line Tools, because GPUI's Metal shaders are compiled with `xcrun metal`.
 - `alacritty_terminal` is also the engine used by Alacritty, and its emulation code is shared with Zed's terminal, so it is well tested in real use.
-- If GPUI proves too unstable for v0.0.0, the fallback is option (a), SwiftTerm with AppKit. Switching would replace the UI layer and the terminal engine, so it is a large change, but it stays possible.
+- If GPUI proves too unstable for v0.1.0, the fallback is option (a), SwiftTerm with AppKit. Switching would replace the UI layer and the terminal engine, so it is a large change, but it stays possible.
 - The license is still open (SPEC.md, open question 5). Both chosen crates are Apache-2.0.
 
 ## Verification status
