@@ -1,0 +1,72 @@
+# Trestle
+
+Trestle is a native macOS app that runs several terminal sessions in one window, so coding agents can be run, watched, and steered side by side. It is written in Rust, using alacritty_terminal for terminal emulation and PTY handling and GPUI for the UI.
+
+Scope for the first release (v0.1.0) is in SPEC.md. Check it before adding a feature, and do not build anything listed under its out-of-scope section.
+
+## Current state
+
+- The Cargo workspace scaffold exists with four crates. The app does not do anything useful yet.
+- The PTY path is verified by a spike that lives outside the repo (see docs/decisions/0001-rust-alacritty-gpui.md).
+- The GPUI UI is blocked until full Xcode is installed, because GPUI's Metal shaders need `xcrun metal`. Until then, trestle-app is a placeholder. Do not add a gpui dependency to any crate until the GPUI build is verified with full Xcode.
+
+## Crates
+
+Members are listed in the root Cargo.toml.
+
+- `trestle-core`: session model and shared types such as `SessionId`. Pure logic, with no PTY, window, or I/O.
+- `trestle-term`: wrapper around alacritty_terminal and the PTY.
+- `trestle-cli`: the `trestle` binary that agents use to list, open, send to, and close sessions.
+- `trestle-app`: GPUI window and views. Placeholder for now. Logic goes in trestle-core, not here.
+
+trestle-term and trestle-cli depend on trestle-core.
+
+## Commands
+
+Run these from the repo root. They are the same checks CI runs on a macOS runner for every push and pull request to `main`:
+
+```
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+Warnings fail the build, so fix clippy warnings rather than adding flags or attributes to get past them. The toolchain is `stable` with rustfmt and clippy, set in rust-toolchain.toml.
+
+## Versioning
+
+Every crate inherits `version = "0.0.0"` from `[workspace.package]` in the root Cargo.toml. Change the version in that one place only. Do not set a version in a crate's own Cargo.toml.
+
+The v0.1.0 name in SPEC.md is the scope name for the first release. It is not a separate version to track.
+
+## Conventions
+
+- Rust edition 2024, as set in `[workspace.package]` and rustfmt.toml.
+- Keep code comments to a minimum. Add one only where the code is not obvious from its names and types. Do not reference spec or task numbers in code or tests.
+- Do not add `#[allow(...)]` lint suppressions unless a comment on the line above states the reason.
+- A test marked `#[ignore]` needs a reason in a comment next to it.
+- Tests follow docs/testing.md:
+  - Unit tests go in a `#[cfg(test)] mod tests` block at the bottom of the module they test.
+  - Integration tests go in `crates/<crate>/tests/` and use only the public API.
+  - Fixtures go in `crates/<crate>/tests/fixtures/`. They are checked in and never generated at test time.
+  - PTY tests follow the rules in "Keeping PTY tests stable" in that document: a fixed `/bin/sh -c`, a cleared environment, marker-based waits, and no fixed sleeps.
+
+## Decisions
+
+Architecture decisions are recorded in docs/decisions/. Read them before changing the terminal engine, the UI toolkit, or the build setup. A new decision gets a new numbered file in that folder, using the next free number.
+
+## Git
+
+- Commit messages are one plain subject line that says what the code now does, then a short body in plain sentences.
+- Do not add `Co-Authored-By` trailers or generated-by footers to commit messages.
+- Run `git status` before committing. Commit only the files for the current task.
+
+## Open items
+
+Open work is tracked as GitHub issues on ellisn19/trestle. This file does not copy them. To see the current list, run:
+
+```
+gh issue list --repo ellisn19/trestle
+```
+
+Issues #7 (waiting-for-input detection) and #8 (CLI transport and session identity) are the decisions to make first. Settle them before building the status indicator or the CLI transport.
