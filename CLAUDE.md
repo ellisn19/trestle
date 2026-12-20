@@ -8,7 +8,7 @@ Scope for the first release (v0.1.0) is in SPEC.md. Check it before adding a fea
 
 - The Cargo workspace scaffold exists with four crates. The app does not do anything useful yet.
 - The PTY path is verified by a spike that lives outside the repo (see docs/decisions/0001-rust-alacritty-gpui.md).
-- The GPUI UI is blocked until full Xcode is installed, because GPUI's Metal shaders need `xcrun metal`. Until then, trestle-app is a placeholder. Do not add a gpui dependency to any crate until the GPUI build is verified with full Xcode.
+- A minimal GPUI window builds on this machine with full Xcode and the Metal Toolchain installed. trestle-app is still a placeholder; the window and views are not in the repo yet.
 
 ## Crates
 

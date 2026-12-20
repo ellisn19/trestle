@@ -35,4 +35,4 @@ The terminal engine and the UI toolkit are the two choices that are hard to reve
 ## Verification status
 
 - `alacritty_terminal` PTY spike: verified. A spike spawned `/bin/zsh`, ran `echo hello`, and the output appeared in the `Term` grid. The spike is outside the repo, at `/private/tmp/claude-501/s/811412450943/scratchpad/spike`.
-- GPUI build: not verified. A minimal GPUI app did not build on the author's machine because full Xcode is not installed. `gpui_platform_apple` failed in its build script with `xcrun: error: unable to find utility "metal"`. The build log is at `/private/tmp/claude-501/s/811412450943/scratchpad/gpui_spike/build.log`. This decision stands on the crate facts and the spike, but the UI path needs a build with full Xcode before the decision is fully verified.
+- GPUI build: verified. A minimal GPUI window (gpui and gpui_platform 0.3.0) builds and stays running on macOS after full Xcode is installed, the Metal Toolchain component is downloaded, and Xcode's first-launch setup is run. The spike is at `/private/tmp/claude-501/s/811412450943/scratchpad/gpui_spike`.
