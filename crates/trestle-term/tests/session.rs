@@ -68,3 +68,21 @@ fn new_session_in_tmp_prints_tmp_for_pwd() {
         fs::canonicalize("/tmp").expect("/tmp exists"),
     );
 }
+
+#[test]
+fn keyboard_input_reaches_the_session() {
+    let session = Session::spawn(SessionConfig {
+        command: sh("read line; echo got:$line; echo TRESTLE_DONE_2"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    session.send_input(b"hello\n");
+
+    let lines = wait_for_marker(&session, "TRESTLE_DONE_2");
+    assert!(
+        lines.iter().any(|line| line == "got:hello"),
+        "screen: {lines:?}"
+    );
+}

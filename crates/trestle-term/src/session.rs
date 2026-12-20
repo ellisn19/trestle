@@ -3,8 +3,8 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use alacritty_terminal::event::{VoidListener, WindowSize};
-use alacritty_terminal::event_loop::EventLoop;
+use alacritty_terminal::event::{Notify, VoidListener, WindowSize};
+use alacritty_terminal::event_loop::{EventLoop, Notifier};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
@@ -38,6 +38,7 @@ impl Dimensions for GridSize {
 
 pub struct Session {
     term: Arc<FairMutex<Term<VoidListener>>>,
+    notifier: Notifier,
 }
 
 impl Session {
@@ -67,8 +68,13 @@ impl Session {
             options.drain_on_exit,
             false,
         )?;
+        let notifier = Notifier(event_loop.channel());
         event_loop.spawn();
-        Ok(Self { term })
+        Ok(Self { term, notifier })
+    }
+
+    pub fn send_input(&self, bytes: &[u8]) {
+        self.notifier.notify(bytes.to_vec());
     }
 
     pub fn screen_lines(&self) -> Vec<String> {
