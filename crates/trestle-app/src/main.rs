@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Key, Session, SessionConfig, SessionList, colour_value, default_name, grid_size, key_bytes,
-    runs,
+    Key, Session, SessionConfig, SessionId, SessionList, colour_value, default_name, grid_size,
+    key_bytes, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -104,6 +104,27 @@ impl Trestle {
             self.reset_view();
         }
     }
+
+    fn remove_exited(&mut self) -> bool {
+        let exited: Vec<SessionId> = self
+            .sessions
+            .entries()
+            .iter()
+            .filter(|entry| entry.value().has_exited())
+            .map(|entry| entry.id())
+            .collect();
+        for id in &exited {
+            self.sessions.close(*id);
+        }
+        if !exited.is_empty() {
+            self.reset_view();
+        }
+        !exited.is_empty()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.sessions.entries().is_empty()
+    }
 }
 
 impl Render for Trestle {
@@ -174,7 +195,11 @@ impl Render for Trestle {
             }))
             .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
                 this.close_selected();
-                cx.notify();
+                if this.is_empty() {
+                    cx.quit();
+                } else {
+                    cx.notify();
+                }
             }))
             .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
                 this.select(action.index);
@@ -259,11 +284,6 @@ fn main() {
                                 .timer(Duration::from_millis(16))
                                 .await;
                             let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                let exited = this
-                                    .sessions
-                                    .entries()
-                                    .iter()
-                                    .any(|entry| entry.value().has_exited());
                                 let output = this
                                     .sessions
                                     .entries()
@@ -271,9 +291,10 @@ fn main() {
                                     .filter(|entry| entry.value().take_output())
                                     .count()
                                     > 0;
-                                if exited {
+                                let removed = this.remove_exited();
+                                if this.is_empty() {
                                     cx.quit();
-                                } else if output {
+                                } else if output || removed {
                                     cx.notify();
                                 }
                             });
