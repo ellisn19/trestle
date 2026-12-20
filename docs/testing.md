@@ -1,0 +1,81 @@
+# Testing strategy
+
+Trestle has no code yet. This document sets the plan so the first crates are written with tests in the right places. Sections marked **Proposal** are not decided and can change once code exists.
+
+## Test layers
+
+Layers run from cheapest to most expensive. Push a check down to the lowest layer that can prove it.
+
+1. **Unit tests** for pure logic: the session model, tab and pane layout, and the agent-status state machine. No PTY, no window, no I/O. These are most of the suite.
+2. **Terminal conformance tests** feed escape-sequence byte fixtures into `alacritty_terminal` and assert on the grid: characters, colours, cursor position, scroll region, alternate screen. They check that our wrapper handles the parser output correctly, not that alacritty is correct.
+3. **PTY integration tests** spawn a real shell in a pseudo-terminal, send commands, and assert on output. They cover the path from PTY bytes to the terminal model.
+4. **CLI tests** run the command-line interface that agents will use to open and control sessions. They start the built binary as a subprocess and check exit codes, stdout, and effects on app state.
+5. **Manual visual checks** on macOS for GPUI rendering. The checklist is in this document (below).
+
+## Where tests live
+
+**Proposal:** a Cargo workspace with one crate per concern:
+
+```
+crates/
+  trestle-core/     session model, layout, agent-status state machine
+  trestle-term/    wrapper around alacritty_terminal and the PTY
+  trestle-cli/     command-line interface
+  trestle-app/     GPUI window and views
+```
+
+- **Unit tests** sit in `#[cfg(test)] mod tests` at the bottom of the module they test. They can reach private items.
+- **Integration tests** sit in `crates/<crate>/tests/`. They use only the public API. Conformance and PTY tests go in `crates/trestle-term/tests/`. CLI tests go in `crates/trestle-cli/tests/` and use `env!("CARGO_BIN_EXE_<name>")` to run the built binary.
+- **Fixtures** live in `crates/<crate>/tests/fixtures/`. Conformance inputs are raw byte files (`.bin`) with a matching expected-state file (`.expected.txt` or a Rust table in the test). Fixtures are checked in and never generated at test time. A fixture gets a one-line comment in the test that uses it saying what it covers.
+- **trestle-app** has no pixel tests. Its logic is pushed down into `trestle-core` so it is covered by unit tests.
+
+## What runs in CI
+
+CI runs on a macOS runner for every push and pull request to `main`:
+
+1. `cargo fmt --all -- --check`
+2. `cargo clippy --workspace --all-targets -- -D warnings`
+3. `cargo test --workspace` (unit, conformance, PTY, and CLI tests)
+
+Warnings fail the build. A test that is skipped or marked `#[ignore]` needs a reason in a comment next to it.
+
+**Manual only:** GPUI visual checks, vttest, and anything that needs a display or a person watching. None of these run in CI.
+
+## Keeping PTY tests stable
+
+PTY tests are the most likely source of flakiness, so they follow these rules:
+
+- **Fixed shell.** Spawn `/bin/sh -c` with a script the test controls. Do not spawn the user's login shell.
+- **No dotfiles.** Clear the environment, set `HOME` and `TMPDIR` to a fresh temp directory, and set `TERM` explicitly. Nothing from `~/.zshrc`, `~/.profile`, or `~/.bashrc` is read.
+- **Wait for markers, not prompts.** Each command prints a unique marker such as `TRESTLE_DONE_7f3a`. The test polls the grid until the marker appears. Prompts vary by setup and are not a reliable signal.
+- **Timeouts are upper bounds.** Each wait has a deadline (for example 5 seconds) that fails the test when it passes. No test uses a fixed `sleep` to wait for output.
+- **Clean up.** The child process is killed and the temp directory removed when the test ends, including on failure.
+- **Locale and network.** Tests set `LC_ALL=C` and make no network calls.
+
+## vttest (manual)
+
+vttest is the classic terminal conformance program. Run it by hand inside a Trestle pane once the terminal layer works. Record the result of each vttest menu item in the checklist below, with the date and commit. Known deviations go in a short list in this file. vttest is interactive, so it stays out of CI. Automated conformance tests in `trestle-term` cover the regressions it would catch.
+
+## Manual visual checklist (macOS)
+
+Run through this before each release and after changes to rendering or the window layer. Mark each item with the date.
+
+- [ ] Window opens at the default size with no flicker on launch
+- [ ] Vertical tabs show session names; selecting a tab switches the view
+- [ ] Split a pane, drag the divider, close a pane, move focus between panes
+- [ ] Text shows the right font, colours, bold, italic, underline, and inverse
+- [ ] Cursor moves as you type; cursor shape and blink behave as set
+- [ ] Trackpad scrolls scrollback; output follows the bottom when already at the bottom
+- [ ] Resizing the window reflows panes; `stty size` in the shell matches the new size
+- [ ] Wide characters and emoji keep columns aligned
+- [ ] Copy and paste, including selection with the mouse
+- [ ] Waiting-for-input and finished indicators appear and clear as specified
+- [ ] Light and dark appearance both render legibly
+- [ ] Moving the window between a Retina and a non-Retina display redraws correctly
+- [ ] Option key works as Meta where configured
+- [ ] Quitting with running sessions behaves as specified
+
+## Not tested yet
+
+- **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
+- **Performance.** There are no latency or throughput targets yet, so there is nothing to assert. Add benchmarks once the app has a target, such as input-to-glyph latency or output throughput with several busy sessions.
