@@ -8,3 +8,4 @@ description = "Trestle GUI: native macOS window built with GPUI."
 [dependencies]
 gpui = "=0.3.0"
 gpui_platform = "=0.3.0"
+trestle-term = { path = "../trestle-term" }

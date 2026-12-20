@@ -129,6 +129,21 @@ impl Session {
         (cell.c, cell.fg)
     }
 
+    pub fn rows(&self) -> Vec<Vec<(char, Color)>> {
+        let term = self.term.lock();
+        let grid = term.grid();
+        (0..term.screen_lines())
+            .map(|line| {
+                (0..term.columns())
+                    .map(|column| {
+                        let cell = &grid[Line(line as i32)][Column(column)];
+                        (cell.c, cell.fg)
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
     pub fn screen_lines(&self) -> Vec<String> {
         let term = self.term.lock();
         let grid = term.grid();

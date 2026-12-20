@@ -1,4 +1,7 @@
+mod render;
 mod session;
+
+pub use render::{Run, runs};
 
 pub use alacritty_terminal::term::{Config, Term};
 pub use alacritty_terminal::tty::Shell;
