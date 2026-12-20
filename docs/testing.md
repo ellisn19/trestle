@@ -87,7 +87,7 @@ Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or r
 4. Drag a window corner to resize it while `top` runs. Expect `top` to redraw to fill the new window. Press `q` to quit `top`, then run `stty size` again. Expect the new rows and columns.
 5. Close the window. Expect the window to close and no `trestle-app` process left running (`pgrep -fl trestle-app`).
 
-**Result (2026-12-19, commit ce92c8a):** passed for `top`. In a small and a large window, `top` redrew to the new width. Shrinking the window left the shell's earlier output cut off until a program redrew it; this is a known limitation, not a failure. The first `stty size` read `33 94`, not `33 100`, because the window was not at the default width. After shrinking, `stty size` read `28 76`. The larger size was not recorded.
+**Result (2026-12-19, commit ce92c8a):** passed for `top`. In a small and a large window, `top` redrew to the new width. Shrinking the window left the shell's earlier output cut off until a program redrew it; this is a known limitation, not a failure. The first `stty size` read `33 94`, not `33 100`; the cause is not yet known. After shrinking, `stty size` read `28 76`. The larger size was not recorded.
 
 ## Not tested yet
 
