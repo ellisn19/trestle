@@ -15,6 +15,7 @@ use trestle_term::{
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
+const TOOLBAR_HEIGHT: f32 = 28.0;
 
 fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     let modifiers = keystroke.modifiers;
@@ -73,11 +74,17 @@ struct Trestle {
     focus_handle: FocusHandle,
     size: (usize, usize),
     scroll_remainder: f32,
+    sidebar_visible: bool,
 }
 
 impl Trestle {
     fn selected(&self) -> Option<&Session> {
         self.sessions.selected().map(|entry| entry.value())
+    }
+
+    fn toggle_sidebar(&mut self) {
+        self.sidebar_visible = !self.sidebar_visible;
+        self.reset_view();
     }
 
     fn reset_view(&mut self) {
@@ -137,9 +144,14 @@ impl Render for Trestle {
                 .expect("measure the terminal font"),
         );
         let viewport = window.viewport_size();
+        let sidebar_width = if self.sidebar_visible {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
         let grid = grid_size(
-            f32::from(viewport.width) - SIDEBAR_WIDTH,
-            f32::from(viewport.height),
+            f32::from(viewport.width) - sidebar_width,
+            f32::from(viewport.height) - TOOLBAR_HEIGHT,
             cell_width,
             LINE_HEIGHT,
         );
@@ -187,6 +199,49 @@ impl Render for Trestle {
                     )
                     .child(entry.name().to_owned())
             });
+        let sidebar_panel = div()
+            .flex()
+            .flex_col()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .bg(rgb(0x181818))
+            .children(sidebar);
+        let toggle = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded_sm()
+            .hover(|style| style.bg(rgb(0x3a3a3a)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.toggle_sidebar();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .size(px(14.))
+                    .border_1()
+                    .border_color(rgb(0xbbbbbb))
+                    .rounded_sm()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(5.))
+                            .border_r_1()
+                            .border_color(rgb(0xbbbbbb)),
+                    ),
+            );
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .h(px(TOOLBAR_HEIGHT))
+            .px_2()
+            .bg(rgb(0x181818))
+            .child(toggle);
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewSession, _window, cx| {
@@ -232,21 +287,21 @@ impl Render for Trestle {
                 }
             }))
             .flex()
+            .flex_col()
             .size_full()
             .bg(rgb(0x202020))
             .font_family("Menlo")
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
+            .child(toolbar)
             .child(
                 div()
                     .flex()
-                    .flex_col()
-                    .w(px(SIDEBAR_WIDTH))
-                    .h_full()
-                    .bg(rgb(0x181818))
-                    .children(sidebar),
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.sidebar_visible, |body| body.child(sidebar_panel))
+                    .child(div().flex().flex_col().flex_1().h_full().children(rows)),
             )
-            .child(div().flex().flex_col().flex_1().h_full().children(rows))
     }
 }
 
@@ -312,6 +367,7 @@ fn main() {
                         focus_handle: cx.focus_handle(),
                         size: (0, 0),
                         scroll_remainder: 0.0,
+                        sidebar_visible: true,
                     }
                 });
                 let focus_handle = view.read(cx).focus_handle.clone();
