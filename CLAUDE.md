@@ -17,7 +17,7 @@ Members are listed in the root Cargo.toml.
 - `trestle-core`: session model and shared types such as `SessionId`. Pure logic, with no PTY, window, or I/O.
 - `trestle-term`: wrapper around alacritty_terminal and the PTY.
 - `trestle-cli`: the `trestle` binary that agents use to list, open, send to, and close sessions.
-- `trestle-app`: GPUI window and views. Logic goes in trestle-core, not here. The only dependencies are gpui and gpui_platform, pinned to exact versions.
+- `trestle-app`: GPUI window and views. It translates GPUI events into calls on trestle-term and draws the result. Logic that does not need GPUI goes in trestle-term or trestle-core, not here (see docs/decisions/0002-keep-terminal-logic-out-of-the-gpui-layer.md). Its dependencies are gpui and gpui_platform, pinned to exact versions, plus trestle-term and trestle-core.
 
 trestle-term and trestle-cli depend on trestle-core.
 
