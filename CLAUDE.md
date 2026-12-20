@@ -44,9 +44,9 @@ The v0.1.0 name in SPEC.md is the scope name for the first release. It is not a 
 ## Conventions
 
 - Rust edition 2024, as set in `[workspace.package]` and rustfmt.toml.
-- Keep code comments to a minimum. Add one only where the code is not obvious from its names and types. Do not reference spec or task numbers in code or tests.
-- Do not add `#[allow(...)]` lint suppressions unless a comment on the line above states the reason.
-- A test marked `#[ignore]` needs a reason in a comment next to it.
+- Do not write comments in code. No inline or trailing comments, no `//` or `///` lines, no block comments. Make names and types say what the code does. Do not reference spec or task numbers in code or tests.
+- Do not add `#[allow(...)]` lint suppressions unless the reason is given in the attribute, for example `#[allow(dead_code, reason = "...")]`.
+- A test marked `#[ignore]` gives its reason in the attribute, for example `#[ignore = "needs a display"]`.
 - Tests follow docs/testing.md:
   - Unit tests go in a `#[cfg(test)] mod tests` block at the bottom of the module they test.
   - Integration tests go in `crates/<crate>/tests/` and use only the public API.

@@ -26,7 +26,7 @@ crates/
 
 - **Unit tests** sit in `#[cfg(test)] mod tests` at the bottom of the module they test. They can reach private items.
 - **Integration tests** sit in `crates/<crate>/tests/`. They use only the public API. Conformance and PTY tests go in `crates/trestle-term/tests/`. CLI tests go in `crates/trestle-cli/tests/` and use `env!("CARGO_BIN_EXE_<name>")` to run the built binary.
-- **Fixtures** live in `crates/<crate>/tests/fixtures/`. Conformance inputs are raw byte files (`.bin`) with a matching expected-state file (`.expected.txt` or a Rust table in the test). Fixtures are checked in and never generated at test time. A fixture gets a one-line comment in the test that uses it saying what it covers.
+- **Fixtures** live in `crates/<crate>/tests/fixtures/`. Conformance inputs are raw byte files (`.bin`) with a matching expected-state file (`.expected.txt` or a Rust table in the test). Fixtures are checked in and never generated at test time. The test that uses a fixture names it after what it covers, so no comment is needed.
 - **trestle-app** has no pixel tests. Its logic is pushed down into `trestle-core` so it is covered by unit tests.
 
 ## What runs before a push
@@ -37,7 +37,7 @@ Run `scripts/check.sh` on this Mac. It runs, in order:
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace` (unit, conformance, PTY, and CLI tests)
 
-Warnings fail the build. A test that is skipped or marked `#[ignore]` needs a reason in a comment next to it.
+Warnings fail the build. A test that is skipped or marked `#[ignore]` gives its reason in the attribute, for example `#[ignore = "needs a display"]`.
 
 The project does not use GitHub Actions. Tests run locally only, on macOS, because `trestle-app` needs macOS to build.
 
