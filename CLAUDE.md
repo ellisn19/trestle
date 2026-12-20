@@ -63,6 +63,10 @@ Architecture decisions are recorded in docs/decisions/. Read them before changin
 - Do not add `Co-Authored-By` trailers or generated-by footers to commit messages.
 - Run `git status` before committing. Commit only the files for the current task.
 
+## Development process
+
+All development on this app uses the sdd framework, https://github.com/ellisn19/sdd. Its README covers installing the plugin. Use its commands (`/sdd:issue-to-spec`, `/sdd:plan`, `/sdd:build`, `/sdd:review`) for each piece of work, and follow the rules in those commands. This file does not restate them.
+
 ## Open items
 
 Open work is tracked as GitHub issues on ellisn19/trestle. This file does not copy them. To see the current list, run:
