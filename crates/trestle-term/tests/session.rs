@@ -6,24 +6,31 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trestle_term::{Session, SessionConfig, Shell};
 
-fn test_env() -> HashMap<String, String> {
+fn test_home() -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("system clock is after 1970")
         .as_nanos();
     let home = std::env::temp_dir().join(format!("trestle-test-{}-{nanos}", std::process::id()));
     fs::create_dir_all(&home).expect("create test home");
-    HashMap::from([
-        ("HOME".to_owned(), home.display().to_string()),
-        ("TMPDIR".to_owned(), home.display().to_string()),
-        ("LC_ALL".to_owned(), "C".to_owned()),
-    ])
+    home
 }
 
 fn sh(script: &str) -> Option<Shell> {
+    let home = test_home();
     Some(Shell::new(
-        "/bin/sh".to_owned(),
-        vec!["-c".to_owned(), script.to_owned()],
+        "/usr/bin/env".to_owned(),
+        vec![
+            "-i".to_owned(),
+            format!("HOME={}", home.display()),
+            format!("TMPDIR={}", home.display()),
+            "LC_ALL=C".to_owned(),
+            "PATH=/usr/bin:/bin".to_owned(),
+            "TERM=xterm-256color".to_owned(),
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            script.to_owned(),
+        ],
     ))
 }
 
@@ -47,7 +54,7 @@ fn new_session_in_tmp_prints_tmp_for_pwd() {
     let session = Session::spawn(SessionConfig {
         command: sh("pwd; echo TRESTLE_DONE_1"),
         working_directory: Some(PathBuf::from("/tmp")),
-        env: test_env(),
+        env: HashMap::new(),
     })
     .expect("spawn session");
 
