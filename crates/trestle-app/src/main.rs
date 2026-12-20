@@ -1,35 +1,257 @@
+use std::collections::HashMap;
+use std::time::Duration;
+
 use gpui::{
-    App, Bounds, Context, Render, Window, WindowBounds, WindowOptions, div, prelude::*, px, rgb,
-    size,
+    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Keystroke, Render, ScrollDelta,
+    ScrollEvent, Window, WindowBounds, WindowOptions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
+use trestle_term::{Key, Session, SessionConfig, colour_value, grid_size, key_bytes, runs};
 
-struct Trestle;
+const FONT_SIZE: f32 = 14.0;
+const LINE_HEIGHT: f32 = 18.0;
+
+fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
+    let modifiers = keystroke.modifiers;
+    if modifiers.platform {
+        return None;
+    }
+    let key = match keystroke.key.as_str() {
+        "enter" => Key::Enter,
+        "backspace" => Key::Backspace,
+        "tab" if modifiers.shift => Key::BackTab,
+        "tab" => Key::Tab,
+        "escape" => Key::Escape,
+        "delete" => Key::Delete,
+        "home" => Key::Home,
+        "end" => Key::End,
+        "pageup" => Key::PageUp,
+        "pagedown" => Key::PageDown,
+        "up" => Key::Up,
+        "down" => Key::Down,
+        "left" => Key::Left,
+        "right" => Key::Right,
+        "space" if modifiers.control => Key::Ctrl(' '),
+        "[" if modifiers.control => Key::Ctrl('['),
+        name if modifiers.control
+            && name.len() == 1
+            && name.as_bytes()[0].is_ascii_alphabetic() =>
+        {
+            Key::Ctrl(char::from(name.as_bytes()[0]))
+        }
+        _ => Key::Text(keystroke.key_char.clone()?),
+    };
+    Some(key)
+}
+
+struct Trestle {
+    session: Session,
+    focus_handle: FocusHandle,
+    size: (usize, usize),
+    scroll_remainder: f32,
+}
 
 impl Render for Trestle {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let text_system = cx.text_system().clone();
+        let font_id = text_system.resolve_font(&font("Menlo"));
+        let cell_width = f32::from(
+            text_system
+                .ch_advance(font_id, px(FONT_SIZE))
+                .expect("measure the terminal font"),
+        );
+        let viewport = window.viewport_size();
+        let grid = grid_size(
+            f32::from(viewport.width),
+            f32::from(viewport.height),
+            cell_width,
+            LINE_HEIGHT,
+        );
+        if grid != self.size {
+            self.session.resize(
+                grid.0,
+                grid.1,
+                cell_width.round() as u16,
+                LINE_HEIGHT.round() as u16,
+            );
+            self.size = grid;
+        }
+        let rows = self.session.rows().into_iter().map(|row| {
+            div()
+                .flex()
+                .whitespace_nowrap()
+                .children(runs(row).into_iter().map(|run| {
+                    div()
+                        .text_color(rgb(colour_value(run.fg)))
+                        .bg(rgb(colour_value(run.bg)))
+                        .child(run.text)
+                }))
+        });
         div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
+                let application_cursor = this.session.application_cursor();
+                if let Some(bytes) = key_from_keystroke(&event.keystroke)
+                    .and_then(|key| key_bytes(key, application_cursor))
+                {
+                    this.session.send_input(&bytes);
+                    cx.notify();
+                }
+            }))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
+                let lines = match event.delta {
+                    ScrollDelta::Lines(delta) => delta.y,
+                    ScrollDelta::Pixels(delta) => f32::from(delta.y) / LINE_HEIGHT,
+                };
+                this.scroll_remainder += lines;
+                let whole = this.scroll_remainder.trunc();
+                this.scroll_remainder -= whole;
+                if whole != 0.0 {
+                    this.session.scroll(whole as i32);
+                    cx.notify();
+                }
+            }))
             .flex()
+            .flex_col()
             .size_full()
-            .justify_center()
-            .items_center()
             .bg(rgb(0x202020))
-            .text_color(rgb(0xffffff))
-            .child("Trestle")
+            .font_family("Menlo")
+            .text_size(px(FONT_SIZE))
+            .line_height(px(LINE_HEIGHT))
+            .children(rows)
     }
 }
 
 fn main() {
     application().run(|cx: &mut App| {
+        cx.on_window_closed(|cx, _| {
+            if cx.windows().is_empty() {
+                cx.quit();
+            }
+        })
+        .detach();
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Trestle),
+            |window, cx| {
+                let view = cx.new(|cx| {
+                    cx.spawn(async move |this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(16))
+                                .await;
+                            let alive = this.update(cx, |this: &mut Trestle, cx| {
+                                if this.session.has_exited() {
+                                    cx.quit();
+                                } else if this.session.take_output() {
+                                    cx.notify();
+                                }
+                            });
+                            if alive.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                    .detach();
+                    let session = Session::spawn(SessionConfig {
+                        command: None,
+                        working_directory: None,
+                        env: HashMap::new(),
+                    })
+                    .expect("start a terminal session");
+                    Trestle {
+                        session,
+                        focus_handle: cx.focus_handle(),
+                        size: (0, 0),
+                        scroll_remainder: 0.0,
+                    }
+                });
+                let focus_handle = view.read(cx).focus_handle.clone();
+                window.focus(&focus_handle, cx);
+                view
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::Modifiers;
+
+    fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
+        Keystroke {
+            modifiers,
+            key: key.to_owned(),
+            key_char: key_char.map(str::to_owned),
+        }
+    }
+
+    fn control() -> Modifiers {
+        Modifiers {
+            control: true,
+            ..Modifiers::default()
+        }
+    }
+
+    #[test]
+    fn printable_key_becomes_text() {
+        let stroke = keystroke("a", Some("a"), Modifiers::default());
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::Text("a".to_owned())));
+    }
+
+    #[test]
+    fn control_letter_becomes_ctrl() {
+        let stroke = keystroke("c", None, control());
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::Ctrl('c')));
+    }
+
+    #[test]
+    fn control_digit_falls_back_to_its_text() {
+        let stroke = keystroke("1", Some("1"), control());
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::Text("1".to_owned())));
+    }
+
+    #[test]
+    fn control_space_becomes_ctrl_space() {
+        let stroke = keystroke("space", Some(" "), control());
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::Ctrl(' ')));
+    }
+
+    #[test]
+    fn control_bracket_becomes_ctrl_bracket() {
+        let stroke = keystroke("[", None, control());
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::Ctrl('[')));
+    }
+
+    #[test]
+    fn shift_tab_becomes_backtab() {
+        let stroke = keystroke(
+            "tab",
+            None,
+            Modifiers {
+                shift: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::BackTab));
+    }
+
+    #[test]
+    fn command_chord_is_not_sent_to_the_session() {
+        let stroke = keystroke(
+            "c",
+            None,
+            Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(key_from_keystroke(&stroke), None);
+    }
 }

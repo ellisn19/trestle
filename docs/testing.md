@@ -1,6 +1,6 @@
 # Testing strategy
 
-Trestle has no code yet. This document sets the plan so the first crates are written with tests in the right places. Sections marked **Proposal** are not decided and can change once code exists.
+This document sets the testing plan. Sections marked **Proposal** are not decided and can change once code exists.
 
 ## Test layers
 
@@ -76,6 +76,21 @@ Run through this before each release and after changes to rendering or the windo
 - [ ] Moving the window between a Retina and a non-Retina display redraws correctly
 - [ ] Option key works as Meta where configured
 - [ ] Quitting with running sessions behaves as specified
+
+## v0.1.0 check: top and resize (issue #1)
+
+Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or resize code. Record the result below with the date and commit.
+
+1. Build and start the app: `cargo build -p trestle-app`, then `./target/debug/trestle-app` from the repo root. Expect one 800x600 window with a shell prompt.
+2. Type `stty size` and press Enter. Expect 33 rows and a column count equal to the window width divided by the Menlo advance width at 14 pt, rounded down. The column count depends on the font metrics, so it is not a fixed 100.
+3. Type `top` and press Enter. Expect the header and process list drawn across the window, with columns lined up and no leftover prompt text.
+4. Drag a window corner to resize it while `top` runs. Expect `top` to redraw to fill the new window. Press `q` to quit `top`, then run `stty size` again. Expect the new rows and columns.
+5. Close the window. Expect the window to close and no `trestle-app` process left running (`pgrep -fl trestle-app`).
+6. Type `seq 1 200` and press Enter. Scroll up with the mouse wheel or trackpad. Expect older numbers to appear. Type a key and expect the view to jump back to the bottom.
+
+**Result (2026-12-19, commit ce92c8a):** passed for `top`. In a small and a large window, `top` redrew to the new width. Shrinking the window left the shell's earlier output cut off until a program redrew it; this is a known limitation, not a failure. The first `stty size` read `33 94`, not `33 100`; the cause is not yet known. After shrinking, `stty size` read `28 76`. The larger size was not recorded.
+
+**Result (2026-12-19, commit 945d999):** all six steps passed. Claude ran them through System Events and screen captures. Step 2 read `33 94` at the default size. In step 4 the window was resized to 1000x700, `top` redrew to the new width, and `stty size` then read `37 118`. Step 5 failed on the earlier build: closing the window left the process running. Commit 945d999 quits the app when its last window closes, and the process now exits. In step 6, `seq 1 200` scrolled up about 20 lines with ten wheel notches, and a key press jumped back to the bottom. The shrink-clipping limitation above was not re-tested.
 
 ## Not tested yet
 

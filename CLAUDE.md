@@ -17,7 +17,7 @@ Members are listed in the root Cargo.toml.
 - `trestle-core`: session model and shared types such as `SessionId`. Pure logic, with no PTY, window, or I/O.
 - `trestle-term`: wrapper around alacritty_terminal and the PTY.
 - `trestle-cli`: the `trestle` binary that agents use to list, open, send to, and close sessions.
-- `trestle-app`: GPUI window and views. Logic goes in trestle-core, not here. The only dependencies are gpui and gpui_platform, pinned to exact versions.
+- `trestle-app`: GPUI window and views. It translates GPUI events into calls on trestle-term and draws the result. Logic that does not need GPUI goes in trestle-term or trestle-core, not here (see docs/decisions/0002-keep-terminal-logic-out-of-the-gpui-layer.md). Its dependencies are gpui and gpui_platform, pinned to exact versions, plus trestle-term.
 
 trestle-term and trestle-cli depend on trestle-core.
 
@@ -65,7 +65,7 @@ Architecture decisions are recorded in docs/decisions/. Read them before changin
 - Do not add `Co-Authored-By` trailers or generated-by footers to commit messages.
 - Run `git status` before committing. Commit only the files for the current task.
 - Development work goes on a branch off `main`, named for its issue, for example `issue-1-terminal-sessions`. Do not commit app development directly to `main`. Merge through a pull request.
-- Every development change updates the version in the root Cargo.toml. While the version is below 1.0.0, a new feature bumps the minor version and a fix bumps the patch version. The version change goes in the same commit as the change.
+- Each issue bumps the version in the root Cargo.toml once, in its first commit, not in every commit. While the version is below 1.0.0, an issue that adds a feature bumps the minor version and an issue that fixes a bug bumps the patch version. Later commits for the same issue leave the version alone.
 
 ## Development process
 
