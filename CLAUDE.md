@@ -65,7 +65,7 @@ Architecture decisions are recorded in docs/decisions/. Read them before changin
 - Do not add `Co-Authored-By` trailers or generated-by footers to commit messages.
 - Run `git status` before committing. Commit only the files for the current task.
 - Development work goes on a branch off `main`, named for its issue, for example `issue-1-terminal-sessions`. Do not commit app development directly to `main`. Merge through a pull request.
-- Every development change updates the version in the root Cargo.toml. While the version is below 1.0.0, a new feature bumps the minor version and a fix bumps the patch version. The version change goes in the same commit as the change.
+- Each issue bumps the version in the root Cargo.toml once, in its first commit, not in every commit. While the version is below 1.0.0, an issue that adds a feature bumps the minor version and an issue that fixes a bug bumps the patch version. Later commits for the same issue leave the version alone.
 
 ## Development process
 
