@@ -61,6 +61,7 @@ Architecture decisions are recorded in docs/decisions/. Read them before changin
 
 - Commit messages are one plain subject line that says what the code now does, then a short body in plain sentences.
 - Commits for development work start with the issue number, as in `#1: Open a PTY session in trestle-term`. Commits that are not tied to an issue, such as process or documentation changes, have no prefix.
+- The pull request description for development work includes a closing keyword for its issue, such as `Closes #1`, so the issue closes when the pull request merges.
 - Do not add `Co-Authored-By` trailers or generated-by footers to commit messages.
 - Run `git status` before committing. Commit only the files for the current task.
 - Development work goes on a branch off `main`, named for its issue, for example `issue-1-terminal-sessions`. Do not commit app development directly to `main`. Merge through a pull request.
