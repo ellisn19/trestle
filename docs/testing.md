@@ -107,7 +107,7 @@ Run by hand after changes to the sidebar, session list, or shortcut code. Record
 
 **Result (2026-12-19, commit fc399ef):** step 5 passed. The app stayed up after `exit` and quit after Cmd+W closed the last session.
 
-**Not yet run:** step 6. The automated click did not reach the sidebar, so this check still needs a manual click.
+**Result (2026-12-19, commit 42f92e2 and later):** step 6 passed. Clicking the first sidebar entry showed that session's output. The check was run by hand; an automated click did not reach the sidebar.
 
 ## Not tested yet
 
