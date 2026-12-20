@@ -3,7 +3,7 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use alacritty_terminal::event::{Notify, VoidListener, WindowSize};
+use alacritty_terminal::event::{Notify, OnResize, VoidListener, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, Notifier};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::index::{Column, Line};
@@ -21,19 +21,31 @@ pub struct SessionConfig {
     pub env: HashMap<String, String>,
 }
 
-struct GridSize;
+struct Size {
+    lines: usize,
+    columns: usize,
+}
 
-impl Dimensions for GridSize {
+impl Dimensions for Size {
     fn total_lines(&self) -> usize {
-        LINES
+        self.lines
     }
 
     fn screen_lines(&self) -> usize {
-        LINES
+        self.lines
     }
 
     fn columns(&self) -> usize {
-        COLUMNS
+        self.columns
+    }
+}
+
+fn window_size(columns: usize, lines: usize) -> WindowSize {
+    WindowSize {
+        num_lines: lines as u16,
+        num_cols: columns as u16,
+        cell_width: 8,
+        cell_height: 16,
     }
 }
 
@@ -50,16 +62,13 @@ impl Session {
             drain_on_exit: true,
             env: config.env,
         };
-        let window = WindowSize {
-            num_lines: LINES as u16,
-            num_cols: COLUMNS as u16,
-            cell_width: 8,
-            cell_height: 16,
-        };
-        let pty = tty::new(&options, window, 0)?;
+        let pty = tty::new(&options, window_size(COLUMNS, LINES), 0)?;
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
-            &GridSize,
+            &Size {
+                lines: LINES,
+                columns: COLUMNS,
+            },
             VoidListener,
         )));
         let event_loop = EventLoop::new(
@@ -78,6 +87,11 @@ impl Session {
         self.notifier.notify(bytes.to_vec());
     }
 
+    pub fn resize(&mut self, columns: usize, lines: usize) {
+        self.notifier.on_resize(window_size(columns, lines));
+        self.term.lock().resize(Size { lines, columns });
+    }
+
     pub fn cell(&self, line: usize, column: usize) -> (char, Color) {
         let term = self.term.lock();
         let cell = &term.grid()[Line(line as i32)][Column(column)];
@@ -87,9 +101,9 @@ impl Session {
     pub fn screen_lines(&self) -> Vec<String> {
         let term = self.term.lock();
         let grid = term.grid();
-        (0..LINES)
+        (0..term.screen_lines())
             .map(|line| {
-                (0..COLUMNS)
+                (0..term.columns())
                     .map(|column| grid[Line(line as i32)][Column(column)].c)
                     .collect::<String>()
                     .trim_end()

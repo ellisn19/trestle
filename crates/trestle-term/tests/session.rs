@@ -100,3 +100,23 @@ fn colour_output_is_kept_in_the_grid() {
 
     assert_eq!(session.cell(0, 0), ('r', Color::Named(NamedColor::Red)));
 }
+
+#[test]
+fn resize_reaches_the_pty() {
+    let mut session = Session::spawn(SessionConfig {
+        command: sh("read go; stty size; echo TRESTLE_DONE_4"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    session.resize(100, 30);
+    session.send_input(b"go\n");
+
+    let lines = wait_for_marker(&session, "TRESTLE_DONE_4");
+    assert!(
+        lines.iter().any(|line| line == "30 100"),
+        "screen: {lines:?}"
+    );
+    assert_eq!(session.screen_lines().len(), 30);
+}
