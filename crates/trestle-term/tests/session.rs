@@ -129,7 +129,7 @@ fn resize_reaches_the_pty() {
     })
     .expect("spawn session");
 
-    session.resize(100, 30);
+    session.resize(100, 30, 8, 16);
     session.send_input(b"go\n");
 
     let lines = wait_for_marker(&session, "TRESTLE_DONE_4");
@@ -192,4 +192,62 @@ fn cursor_position_reply_is_sent_back_to_the_pty() {
         lines.iter().any(|line| line == "TRESTLE_REPLY:^[1;1R"),
         "screen: {lines:?}"
     );
+}
+
+#[test]
+fn scrolling_shows_older_output_and_input_returns_to_the_bottom() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        command: sh(
+            &home,
+            "i=1; while [ $i -le 100 ]; do echo L$i; i=$((i+1)); done; echo TRESTLE_DONE_8; read go; echo TRESTLE_DONE_9",
+        ),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    wait_for_marker(&session, "TRESTLE_DONE_8");
+    assert!(session.screen_lines().iter().any(|line| line == "L100"));
+
+    session.scroll(30);
+    let scrolled = session.screen_lines();
+    assert!(
+        scrolled.iter().any(|line| line == "L50"),
+        "screen: {scrolled:?}"
+    );
+    assert!(!scrolled.iter().any(|line| line == "L100"));
+
+    session.send_input(b"go\n");
+    let back = wait_for_marker(&session, "TRESTLE_DONE_9");
+    assert!(back.iter().any(|line| line == "L100"), "screen: {back:?}");
+}
+
+#[test]
+fn output_sets_the_flag_until_it_is_taken() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        command: sh(&home, "echo TRESTLE_WAKE; read go; echo TRESTLE_WAKE_2"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    wait_for_marker(&session, "TRESTLE_WAKE");
+    wait_for_flag(&session);
+
+    session.send_input(b"go\n");
+    wait_for_marker(&session, "TRESTLE_WAKE_2");
+    wait_for_flag(&session);
+}
+
+fn wait_for_flag(session: &Session) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.take_output() {
+        assert!(
+            Instant::now() < deadline,
+            "no output was reported within 5 seconds"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
 }

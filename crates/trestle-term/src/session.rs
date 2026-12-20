@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::io;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::JoinHandle;
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
-use alacritty_terminal::grid::Dimensions;
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
@@ -15,6 +16,8 @@ use alacritty_terminal::vte::ansi::Color;
 
 const LINES: usize = 24;
 const COLUMNS: usize = 80;
+const DEFAULT_CELL_WIDTH: u16 = 8;
+const DEFAULT_CELL_HEIGHT: u16 = 16;
 
 pub struct SessionConfig {
     pub command: Option<Shell>,
@@ -41,22 +44,31 @@ impl Dimensions for Size {
     }
 }
 
-fn window_size(columns: usize, lines: usize) -> WindowSize {
+fn window_size(columns: usize, lines: usize, cell_width: u16, cell_height: u16) -> WindowSize {
     WindowSize {
         num_lines: lines as u16,
         num_cols: columns as u16,
-        cell_width: 8,
-        cell_height: 16,
+        cell_width,
+        cell_height,
     }
 }
 
 #[derive(Clone, Default)]
-struct PtyReplies(Arc<OnceLock<EventLoopSender>>);
+struct Events {
+    sender: Arc<OnceLock<EventLoopSender>>,
+    output: Arc<AtomicBool>,
+}
 
-impl EventListener for PtyReplies {
+impl EventListener for Events {
     fn send_event(&self, event: Event) {
-        if let (Event::PtyWrite(text), Some(sender)) = (event, self.0.get()) {
-            Notifier(sender.clone()).notify(text.into_bytes());
+        match event {
+            Event::PtyWrite(text) => {
+                if let Some(sender) = self.sender.get() {
+                    Notifier(sender.clone()).notify(text.into_bytes());
+                }
+            }
+            Event::Wakeup => self.output.store(true, Ordering::Release),
+            _ => {}
         }
     }
 }
@@ -67,10 +79,15 @@ fn with_default_term(mut env: HashMap<String, String>) -> HashMap<String, String
     env
 }
 
+fn visible_line(term: &Term<Events>, line: usize) -> Line {
+    Line(line as i32 - term.grid().display_offset() as i32)
+}
+
 pub struct Session {
-    term: Arc<FairMutex<Term<PtyReplies>>>,
+    term: Arc<FairMutex<Term<Events>>>,
     notifier: Notifier,
-    reader: Option<JoinHandle<(EventLoop<Pty, PtyReplies>, State)>>,
+    events: Events,
+    reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
 }
 
 impl Session {
@@ -81,41 +98,56 @@ impl Session {
             drain_on_exit: true,
             env: with_default_term(config.env),
         };
-        let pty = tty::new(&options, window_size(COLUMNS, LINES), 0)?;
-        let replies = PtyReplies::default();
+        let pty = tty::new(
+            &options,
+            window_size(COLUMNS, LINES, DEFAULT_CELL_WIDTH, DEFAULT_CELL_HEIGHT),
+            0,
+        )?;
+        let events = Events::default();
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
             &Size {
                 lines: LINES,
                 columns: COLUMNS,
             },
-            replies.clone(),
+            events.clone(),
         )));
         let event_loop = EventLoop::new(
             term.clone(),
-            replies.clone(),
+            events.clone(),
             pty,
             options.drain_on_exit,
             false,
         )?;
         let sender = event_loop.channel();
-        let _ = replies.0.set(sender.clone());
+        let _ = events.sender.set(sender.clone());
         let notifier = Notifier(sender);
         let reader = event_loop.spawn();
         Ok(Self {
             term,
             notifier,
+            events,
             reader: Some(reader),
         })
     }
 
     pub fn send_input(&self, bytes: &[u8]) {
+        self.term.lock().scroll_display(Scroll::Bottom);
         self.notifier.notify(bytes.to_vec());
     }
 
-    pub fn resize(&mut self, columns: usize, lines: usize) {
-        self.notifier.on_resize(window_size(columns, lines));
+    pub fn resize(&mut self, columns: usize, lines: usize, cell_width: u16, cell_height: u16) {
+        self.notifier
+            .on_resize(window_size(columns, lines, cell_width, cell_height));
         self.term.lock().resize(Size { lines, columns });
+    }
+
+    pub fn scroll(&self, lines: i32) {
+        self.term.lock().scroll_display(Scroll::Delta(lines));
+    }
+
+    pub fn take_output(&self) -> bool {
+        self.events.output.swap(false, Ordering::AcqRel)
     }
 
     pub fn application_cursor(&self) -> bool {
@@ -124,7 +156,7 @@ impl Session {
 
     pub fn cell(&self, line: usize, column: usize) -> (char, Color) {
         let term = self.term.lock();
-        let cell = &term.grid()[Line(line as i32)][Column(column)];
+        let cell = &term.grid()[visible_line(&term, line)][Column(column)];
         (cell.c, cell.fg)
     }
 
@@ -135,7 +167,7 @@ impl Session {
             .map(|line| {
                 (0..term.columns())
                     .map(|column| {
-                        let cell = &grid[Line(line as i32)][Column(column)];
+                        let cell = &grid[visible_line(&term, line)][Column(column)];
                         (cell.c, cell.fg)
                     })
                     .collect()
@@ -149,7 +181,7 @@ impl Session {
         (0..term.screen_lines())
             .map(|line| {
                 (0..term.columns())
-                    .map(|column| grid[Line(line as i32)][Column(column)].c)
+                    .map(|column| grid[visible_line(&term, line)][Column(column)].c)
                     .collect::<String>()
                     .trim_end()
                     .to_owned()
@@ -181,5 +213,12 @@ mod tests {
     fn caller_supplied_term_is_kept() {
         let env = with_default_term(HashMap::from([("TERM".to_owned(), "screen".to_owned())]));
         assert_eq!(env.get("TERM").map(String::as_str), Some("screen"));
+    }
+
+    #[test]
+    fn window_size_reports_cell_pixels() {
+        let size = window_size(100, 33, 8, 18);
+        assert_eq!((size.num_cols, size.num_lines), (100, 33));
+        assert_eq!((size.cell_width, size.cell_height), (8, 18));
     }
 }
