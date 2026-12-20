@@ -116,7 +116,30 @@ fn colour_output_is_kept_in_the_grid() {
 
     wait_for_marker(&session, "TRESTLE_DONE_3");
 
-    assert_eq!(session.cell(0, 0), ('r', Color::Named(NamedColor::Red)));
+    let (character, fg, _) = session.cell(0, 0);
+    assert_eq!((character, fg), ('r', Color::Named(NamedColor::Red)));
+}
+
+#[test]
+fn inverse_video_swaps_foreground_and_background() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        command: sh(&home, "printf '\\033[7mX\\033[0m\\n'; echo TRESTLE_DONE_10"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    wait_for_marker(&session, "TRESTLE_DONE_10");
+
+    assert_eq!(
+        session.cell(0, 0),
+        (
+            'X',
+            Color::Named(NamedColor::Background),
+            Color::Named(NamedColor::Foreground)
+        )
+    );
 }
 
 #[test]

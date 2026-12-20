@@ -10,6 +10,7 @@ use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, 
 use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
+use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::Color;
@@ -57,6 +58,7 @@ fn window_size(columns: usize, lines: usize, cell_width: u16, cell_height: u16) 
 struct Events {
     sender: Arc<OnceLock<EventLoopSender>>,
     output: Arc<AtomicBool>,
+    exited: Arc<AtomicBool>,
 }
 
 impl EventListener for Events {
@@ -68,8 +70,17 @@ impl EventListener for Events {
                 }
             }
             Event::Wakeup => self.output.store(true, Ordering::Release),
+            Event::ChildExit(_) => self.exited.store(true, Ordering::Release),
             _ => {}
         }
+    }
+}
+
+fn colours(cell: &Cell) -> (Color, Color) {
+    if cell.flags.contains(Flags::INVERSE) {
+        (cell.bg, cell.fg)
+    } else {
+        (cell.fg, cell.bg)
     }
 }
 
@@ -150,17 +161,22 @@ impl Session {
         self.events.output.swap(false, Ordering::AcqRel)
     }
 
+    pub fn has_exited(&self) -> bool {
+        self.events.exited.load(Ordering::Acquire)
+    }
+
     pub fn application_cursor(&self) -> bool {
         self.term.lock().mode().contains(TermMode::APP_CURSOR)
     }
 
-    pub fn cell(&self, line: usize, column: usize) -> (char, Color) {
+    pub fn cell(&self, line: usize, column: usize) -> (char, Color, Color) {
         let term = self.term.lock();
         let cell = &term.grid()[visible_line(&term, line)][Column(column)];
-        (cell.c, cell.fg)
+        let (fg, bg) = colours(cell);
+        (cell.c, fg, bg)
     }
 
-    pub fn rows(&self) -> Vec<Vec<(char, Color)>> {
+    pub fn rows(&self) -> Vec<Vec<(char, Color, Color)>> {
         let term = self.term.lock();
         let grid = term.grid();
         (0..term.screen_lines())
@@ -168,7 +184,8 @@ impl Session {
                 (0..term.columns())
                     .map(|column| {
                         let cell = &grid[visible_line(&term, line)][Column(column)];
-                        (cell.c, cell.fg)
+                        let (fg, bg) = colours(cell);
+                        (cell.c, fg, bg)
                     })
                     .collect()
             })
@@ -202,6 +219,8 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::ExitStatus;
 
     #[test]
     fn default_term_is_xterm_256color() {
@@ -213,6 +232,21 @@ mod tests {
     fn caller_supplied_term_is_kept() {
         let env = with_default_term(HashMap::from([("TERM".to_owned(), "screen".to_owned())]));
         assert_eq!(env.get("TERM").map(String::as_str), Some("screen"));
+    }
+
+    #[test]
+    fn wakeup_sets_the_output_flag_once() {
+        let events = Events::default();
+        events.send_event(Event::Wakeup);
+        assert!(events.output.swap(false, Ordering::AcqRel));
+        assert!(!events.output.swap(false, Ordering::AcqRel));
+    }
+
+    #[test]
+    fn child_exit_sets_the_exit_flag() {
+        let events = Events::default();
+        events.send_event(Event::ChildExit(ExitStatus::from_raw(0)));
+        assert!(events.exited.load(Ordering::Acquire));
     }
 
     #[test]

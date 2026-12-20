@@ -24,6 +24,8 @@ pub fn key_bytes(key: Key, application_cursor: bool) -> Option<Vec<u8>> {
         Key::Ctrl(letter) if letter.is_ascii_alphabetic() => {
             vec![(letter.to_ascii_lowercase() as u8) & 0x1f]
         }
+        Key::Ctrl(' ') => vec![0x00],
+        Key::Ctrl('[') => vec![0x1b],
         Key::Ctrl(_) => return None,
         Key::Enter => b"\r".to_vec(),
         Key::Backspace => vec![0x7f],
@@ -63,6 +65,12 @@ mod tests {
     #[test]
     fn ctrl_letter_sends_its_control_code() {
         assert_eq!(key_bytes(Key::Ctrl('c'), false), Some(vec![0x03]));
+    }
+
+    #[test]
+    fn ctrl_space_sends_nul_and_ctrl_bracket_sends_escape() {
+        assert_eq!(key_bytes(Key::Ctrl(' '), false), Some(vec![0x00]));
+        assert_eq!(key_bytes(Key::Ctrl('['), false), Some(vec![0x1b]));
     }
 
     #[test]

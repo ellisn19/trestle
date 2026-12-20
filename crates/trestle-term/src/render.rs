@@ -81,17 +81,19 @@ pub fn grid_size(width: f32, height: f32, cell_width: f32, cell_height: f32) -> 
 #[derive(Debug, PartialEq)]
 pub struct Run {
     pub text: String,
-    pub color: Color,
+    pub fg: Color,
+    pub bg: Color,
 }
 
-pub fn runs(cells: impl IntoIterator<Item = (char, Color)>) -> Vec<Run> {
+pub fn runs(cells: impl IntoIterator<Item = (char, Color, Color)>) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
-    for (character, color) in cells {
+    for (character, fg, bg) in cells {
         match runs.last_mut() {
-            Some(run) if run.color == color => run.text.push(character),
+            Some(run) if run.fg == fg && run.bg == bg => run.text.push(character),
             _ => runs.push(Run {
                 text: character.to_string(),
-                color,
+                fg,
+                bg,
             }),
         }
     }
@@ -104,33 +106,46 @@ mod tests {
     use alacritty_terminal::vte::ansi::NamedColor;
 
     #[test]
-    fn adjacent_cells_with_the_same_colour_form_one_run() {
+    fn adjacent_cells_with_the_same_colours_form_one_run() {
         let red = Color::Named(NamedColor::Red);
         let plain = Color::Named(NamedColor::Foreground);
+        let background = Color::Named(NamedColor::Background);
         let styled = runs([
-            ('a', red),
-            ('b', red),
-            ('c', plain),
-            ('d', plain),
-            ('e', red),
+            ('a', red, background),
+            ('b', red, background),
+            ('c', plain, background),
+            ('d', plain, background),
+            ('e', red, background),
         ]);
         assert_eq!(
             styled,
             vec![
                 Run {
                     text: "ab".to_owned(),
-                    color: red,
+                    fg: red,
+                    bg: background,
                 },
                 Run {
                     text: "cd".to_owned(),
-                    color: plain,
+                    fg: plain,
+                    bg: background,
                 },
                 Run {
                     text: "e".to_owned(),
-                    color: red,
+                    fg: red,
+                    bg: background,
                 },
             ]
         );
+    }
+
+    #[test]
+    fn cells_with_different_backgrounds_form_separate_runs() {
+        let plain = Color::Named(NamedColor::Foreground);
+        let background = Color::Named(NamedColor::Background);
+        let highlighted = Color::Named(NamedColor::Red);
+        let styled = runs([('a', plain, background), ('b', plain, highlighted)]);
+        assert_eq!(styled.len(), 2);
     }
 
     #[test]

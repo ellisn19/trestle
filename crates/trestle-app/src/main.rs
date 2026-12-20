@@ -31,6 +31,8 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
         "down" => Key::Down,
         "left" => Key::Left,
         "right" => Key::Right,
+        "space" if modifiers.control => Key::Ctrl(' '),
+        "[" if modifiers.control => Key::Ctrl('['),
         name if modifiers.control
             && name.len() == 1
             && name.as_bytes()[0].is_ascii_alphabetic() =>
@@ -80,7 +82,8 @@ impl Render for Trestle {
                 .whitespace_nowrap()
                 .children(runs(row).into_iter().map(|run| {
                     div()
-                        .text_color(rgb(colour_value(run.color)))
+                        .text_color(rgb(colour_value(run.fg)))
+                        .bg(rgb(colour_value(run.bg)))
                         .child(run.text)
                 }))
         });
@@ -141,7 +144,9 @@ fn main() {
                                 .timer(Duration::from_millis(16))
                                 .await;
                             let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                if this.session.take_output() {
+                                if this.session.has_exited() {
+                                    cx.quit();
+                                } else if this.session.take_output() {
                                     cx.notify();
                                 }
                             });
@@ -210,6 +215,18 @@ mod tests {
     fn control_digit_falls_back_to_its_text() {
         let stroke = keystroke("1", Some("1"), control());
         assert_eq!(key_from_keystroke(&stroke), Some(Key::Text("1".to_owned())));
+    }
+
+    #[test]
+    fn control_space_becomes_ctrl_space() {
+        let stroke = keystroke("space", Some(" "), control());
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::Ctrl(' ')));
+    }
+
+    #[test]
+    fn control_bracket_becomes_ctrl_bracket() {
+        let stroke = keystroke("[", None, control());
+        assert_eq!(key_from_keystroke(&stroke), Some(Key::Ctrl('[')));
     }
 
     #[test]
