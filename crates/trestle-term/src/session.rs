@@ -221,6 +221,7 @@ impl Session {
     pub fn close(mut self) {
         if let Some(waiter) = self.shutdown() {
             let _ = waiter.join();
+            kill_session(self.pid);
         }
     }
 
@@ -236,9 +237,7 @@ impl Session {
         });
         thread::spawn(move || {
             thread::sleep(KILL_AFTER);
-            if child_is_running(pid) {
-                unsafe { libc::kill(-pid, libc::SIGKILL) };
-            }
+            kill_session(pid);
         });
         Some(waiter)
     }
@@ -254,17 +253,17 @@ static TTY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const KILL_AFTER: Duration = Duration::from_secs(2);
 
-fn child_is_running(pid: libc::pid_t) -> bool {
-    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
-    let result = unsafe {
-        libc::waitid(
-            libc::P_PID,
-            pid as libc::id_t,
-            &mut info,
-            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        )
-    };
-    result == 0 && unsafe { info.si_pid() } == 0
+fn kill_session(session: libc::pid_t) {
+    let mut pids = vec![0 as libc::pid_t; 32768];
+    let buffer_bytes = pids.len() * std::mem::size_of::<libc::pid_t>();
+    let count =
+        unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buffer_bytes as libc::c_int) };
+    let count = usize::try_from(count).unwrap_or(0);
+    for pid in pids.into_iter().take(count) {
+        if pid > 0 && unsafe { libc::getsid(pid) } == session {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
+        }
+    }
 }
 
 #[cfg(test)]

@@ -279,8 +279,31 @@ fn ending_a_session_also_ends_its_background_jobs() {
         name: "test".to_owned(),
         command: sh(
             &home,
-            "sleep 30 & echo TRESTLE_JOB=$!; trap '' HUP; sleep 30",
+            "set -m; sleep 30 & echo TRESTLE_JOB=$!; trap '' HUP; sleep 30",
         ),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+
+    session.close();
+
+    wait_until_gone(&job, Duration::from_millis(100));
+}
+
+#[test]
+fn closing_a_session_whose_shell_already_exited_ends_its_jobs() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, "set -m; sleep 30 & echo TRESTLE_JOB=$!; exit 0"),
         working_directory: None,
         env: HashMap::new(),
     })
