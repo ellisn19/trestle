@@ -3,7 +3,8 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -98,6 +99,7 @@ pub struct Session {
     term: Arc<FairMutex<Term<Events>>>,
     notifier: Notifier,
     events: Events,
+    pid: libc::pid_t,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
 }
 
@@ -114,6 +116,7 @@ impl Session {
             window_size(COLUMNS, LINES, DEFAULT_CELL_WIDTH, DEFAULT_CELL_HEIGHT),
             0,
         )?;
+        let pid = pty.child().id() as libc::pid_t;
         let events = Events::default();
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
@@ -138,6 +141,7 @@ impl Session {
             term,
             notifier,
             events,
+            pid,
             reader: Some(reader),
         })
     }
@@ -211,7 +215,21 @@ impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.notifier.0.send(Msg::Shutdown);
         if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+            let waited = Arc::new(AtomicBool::new(false));
+            let waited_flag = Arc::clone(&waited);
+            thread::spawn(move || {
+                if let Ok((event_loop, _)) = reader.join() {
+                    drop(event_loop);
+                }
+                waited_flag.store(true, Ordering::Release);
+            });
+            let pid = self.pid;
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs(2));
+                if !waited.load(Ordering::Acquire) {
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            });
         }
     }
 }

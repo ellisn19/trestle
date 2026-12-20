@@ -189,12 +189,52 @@ fn dropping_session_ends_the_process_and_returns() {
         .recv_timeout(Duration::from_secs(5))
         .expect("drop returned within 5 seconds");
 
-    let still_running = Command::new("kill")
-        .args(["-0", &pid])
-        .status()
-        .expect("run kill")
-        .success();
-    assert!(!still_running, "child {pid} is still running");
+    wait_until_gone(&pid, Duration::from_secs(5));
+}
+
+#[test]
+fn dropping_a_session_whose_child_ignores_hup_returns_and_kills_it() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        command: sh(&home, "echo TRESTLE_PID=$$; trap '' HUP; sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_PID=");
+    let pid = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_PID="))
+        .expect("pid line")
+        .to_owned();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        drop(session);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("drop returned within 1 second");
+
+    wait_until_gone(&pid, Duration::from_secs(5));
+}
+
+fn wait_until_gone(pid: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let alive = Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .expect("run kill")
+            .success();
+        if !alive {
+            return;
+        }
+        assert!(Instant::now() < deadline, "child {pid} is still running");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]

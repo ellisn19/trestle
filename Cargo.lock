@@ -4746,6 +4746,7 @@ name = "trestle-term"
 version = "0.2.0"
 dependencies = [
  "alacritty_terminal",
+ "libc",
  "trestle-core",
 ]
 
