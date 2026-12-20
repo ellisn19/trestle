@@ -65,6 +65,7 @@ fn wait_for_marker(session: &Session, marker: &str) -> Vec<String> {
 fn new_session_in_tmp_prints_tmp_for_pwd() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "pwd; echo TRESTLE_DONE_1"),
         working_directory: Some(PathBuf::from("/tmp")),
         env: HashMap::new(),
@@ -86,6 +87,7 @@ fn new_session_in_tmp_prints_tmp_for_pwd() {
 fn keyboard_input_reaches_the_session() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "read line; echo got:$line; echo TRESTLE_DONE_2"),
         working_directory: None,
         env: HashMap::new(),
@@ -105,6 +107,7 @@ fn keyboard_input_reaches_the_session() {
 fn colour_output_is_kept_in_the_grid() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(
             &home,
             "printf '\\033[31mred\\033[0m\\n'; echo TRESTLE_DONE_3",
@@ -124,6 +127,7 @@ fn colour_output_is_kept_in_the_grid() {
 fn inverse_video_swaps_foreground_and_background() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "printf '\\033[7mX\\033[0m\\n'; echo TRESTLE_DONE_10"),
         working_directory: None,
         env: HashMap::new(),
@@ -146,6 +150,7 @@ fn inverse_video_swaps_foreground_and_background() {
 fn resize_reaches_the_pty() {
     let home = TestHome::new();
     let mut session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "read go; stty size; echo TRESTLE_DONE_4"),
         working_directory: None,
         env: HashMap::new(),
@@ -167,6 +172,7 @@ fn resize_reaches_the_pty() {
 fn dropping_session_ends_the_process_and_returns() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "echo TRESTLE_PID=$$; sleep 30"),
         working_directory: None,
         env: HashMap::new(),
@@ -193,9 +199,24 @@ fn dropping_session_ends_the_process_and_returns() {
 }
 
 #[test]
+fn a_session_keeps_the_name_it_was_given() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "vim".to_owned(),
+        command: sh(&home, "true"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    assert_eq!(session.name(), "vim");
+}
+
+#[test]
 fn dropping_a_session_whose_child_ignores_hup_returns_and_kills_it() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "echo TRESTLE_PID=$$; trap '' HUP; sleep 30"),
         working_directory: None,
         env: HashMap::new(),
@@ -241,6 +262,7 @@ fn wait_until_gone(pid: &str, timeout: Duration) {
 fn cursor_position_reply_is_sent_back_to_the_pty() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(
             &home,
             "stty -icanon -echo min 0 time 30; printf '\\033[6n'; reply=$(dd bs=1 count=6 2>/dev/null | tr '\\033' '^'); echo TRESTLE_REPLY:$reply; echo TRESTLE_DONE_6",
@@ -261,6 +283,7 @@ fn cursor_position_reply_is_sent_back_to_the_pty() {
 fn scrolling_shows_older_output_and_input_returns_to_the_bottom() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(
             &home,
             "i=1; while [ $i -le 100 ]; do echo L$i; i=$((i+1)); done; echo TRESTLE_DONE_8; read go; echo TRESTLE_DONE_9",
@@ -290,6 +313,7 @@ fn scrolling_shows_older_output_and_input_returns_to_the_bottom() {
 fn output_sets_the_flag_until_it_is_taken() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "echo TRESTLE_WAKE; read go; echo TRESTLE_WAKE_2"),
         working_directory: None,
         env: HashMap::new(),

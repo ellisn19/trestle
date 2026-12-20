@@ -6,7 +6,9 @@ use gpui::{
     ScrollEvent, Window, WindowBounds, WindowOptions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use trestle_term::{Key, Session, SessionConfig, colour_value, grid_size, key_bytes, runs};
+use trestle_term::{
+    Key, Session, SessionConfig, colour_value, default_name, grid_size, key_bytes, runs,
+};
 
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
@@ -156,7 +158,9 @@ fn main() {
                         }
                     })
                     .detach();
+                    let shell = std::env::var("SHELL").unwrap_or_default();
                     let session = Session::spawn(SessionConfig {
+                        name: default_name(&shell),
                         command: None,
                         working_directory: None,
                         env: HashMap::new(),

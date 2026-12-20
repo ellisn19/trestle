@@ -22,6 +22,7 @@ const DEFAULT_CELL_WIDTH: u16 = 8;
 const DEFAULT_CELL_HEIGHT: u16 = 16;
 
 pub struct SessionConfig {
+    pub name: String,
     pub command: Option<Shell>,
     pub working_directory: Option<PathBuf>,
     pub env: HashMap<String, String>,
@@ -96,6 +97,7 @@ fn visible_line(term: &Term<Events>, line: usize) -> Line {
 }
 
 pub struct Session {
+    name: String,
     term: Arc<FairMutex<Term<Events>>>,
     notifier: Notifier,
     events: Events,
@@ -138,12 +140,17 @@ impl Session {
         let notifier = Notifier(sender);
         let reader = event_loop.spawn();
         Ok(Self {
+            name: config.name,
             term,
             notifier,
             events,
             pid,
             reader: Some(reader),
         })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn send_input(&self, bytes: &[u8]) {
