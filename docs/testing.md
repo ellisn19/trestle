@@ -90,6 +90,8 @@ Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or r
 
 **Result (2026-12-19, commit ce92c8a):** passed for `top`. In a small and a large window, `top` redrew to the new width. Shrinking the window left the shell's earlier output cut off until a program redrew it; this is a known limitation, not a failure. The first `stty size` read `33 94`, not `33 100`; the cause is not yet known. After shrinking, `stty size` read `28 76`. The larger size was not recorded.
 
+**Result (2026-12-19, commit 945d999):** all six steps passed. Claude ran them through System Events and screen captures. Step 2 read `33 94` at the default size. In step 4 the window was resized to 1000x700, `top` redrew to the new width, and `stty size` then read `37 118`. Step 5 failed on the earlier build: closing the window left the process running. Commit 945d999 quits the app when its last window closes, and the process now exits. In step 6, `seq 1 200` scrolled up 19 lines with ten wheel notches, and a key press jumped back to the bottom. The shrink-clipping limitation above was not re-tested.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
