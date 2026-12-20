@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use gpui::{
     Action, App, Bounds, Context, FocusHandle, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, Window, WindowBounds,
-    WindowOptions, actions, div, font, prelude::*, px, rgb, size,
+    MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, TitlebarOptions, Window,
+    WindowBounds, WindowControlArea, WindowOptions, actions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -16,6 +16,7 @@ const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
+const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 
 fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     let modifiers = keystroke.modifiers;
@@ -239,8 +240,10 @@ impl Render for Trestle {
             .flex()
             .items_center()
             .h(px(TOOLBAR_HEIGHT))
-            .px_2()
+            .pl(px(TRAFFIC_LIGHT_INSET))
+            .pr_2()
             .bg(rgb(0x181818))
+            .window_control_area(WindowControlArea::Drag)
             .child(toggle);
         div()
             .track_focus(&self.focus_handle)
@@ -329,6 +332,11 @@ fn main() {
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: None,
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
                 ..Default::default()
             },
             |window, cx| {
