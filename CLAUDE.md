@@ -8,7 +8,7 @@ Scope for the first release (v0.1.0) is in SPEC.md. Check it before adding a fea
 
 - The Cargo workspace scaffold exists with four crates. The app does not do anything useful yet.
 - The PTY path is verified by a spike that lives outside the repo (see docs/decisions/0001-rust-alacritty-gpui.md).
-- A minimal GPUI window builds on this machine with full Xcode and the Metal Toolchain installed. trestle-app is still a placeholder; the window and views are not in the repo yet.
+- trestle-app opens a single placeholder GPUI window. It needs full Xcode and the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) to build.
 
 ## Crates
 
@@ -17,7 +17,7 @@ Members are listed in the root Cargo.toml.
 - `trestle-core`: session model and shared types such as `SessionId`. Pure logic, with no PTY, window, or I/O.
 - `trestle-term`: wrapper around alacritty_terminal and the PTY.
 - `trestle-cli`: the `trestle` binary that agents use to list, open, send to, and close sessions.
-- `trestle-app`: GPUI window and views. Placeholder for now. Logic goes in trestle-core, not here.
+- `trestle-app`: GPUI window and views. Logic goes in trestle-core, not here. The only dependencies are gpui and gpui_platform, pinned to exact versions.
 
 trestle-term and trestle-cli depend on trestle-core.
 
