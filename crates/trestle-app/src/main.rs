@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, IntoElement, Render, Window, WindowBounds, WindowOptions, div,
-    prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Keystroke, Render, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{Color, NamedColor, Session, SessionConfig, runs};
@@ -64,12 +64,37 @@ fn colour_rgb(colour: Color) -> u32 {
     }
 }
 
+fn key_bytes(keystroke: &Keystroke) -> Option<Vec<u8>> {
+    let modifiers = keystroke.modifiers;
+    if modifiers.platform {
+        return None;
+    }
+    match keystroke.key.as_str() {
+        "enter" => Some(b"\r".to_vec()),
+        "backspace" => Some(vec![0x7f]),
+        "tab" => Some(b"\t".to_vec()),
+        "escape" => Some(vec![0x1b]),
+        "up" => Some(b"\x1b[A".to_vec()),
+        "down" => Some(b"\x1b[B".to_vec()),
+        "right" => Some(b"\x1b[C".to_vec()),
+        "left" => Some(b"\x1b[D".to_vec()),
+        key if modifiers.control && key.len() == 1 && key.as_bytes()[0].is_ascii_alphabetic() => {
+            Some(vec![key.as_bytes()[0].to_ascii_lowercase() & 0x1f])
+        }
+        _ => keystroke
+            .key_char
+            .as_ref()
+            .map(|text| text.as_bytes().to_vec()),
+    }
+}
+
 struct Trestle {
     session: Session,
+    focus_handle: FocusHandle,
 }
 
 impl Render for Trestle {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.session.rows().into_iter().map(|row| {
             div().flex().whitespace_nowrap().children(
                 runs(row)
@@ -78,6 +103,12 @@ impl Render for Trestle {
             )
         });
         div()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, _cx| {
+                if let Some(bytes) = key_bytes(&event.keystroke) {
+                    this.session.send_input(&bytes);
+                }
+            }))
             .flex()
             .flex_col()
             .size_full()
@@ -96,8 +127,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| {
-                cx.new(|cx| {
+            |window, cx| {
+                let view = cx.new(|cx| {
                     cx.spawn(async move |this, cx| {
                         loop {
                             cx.background_executor()
@@ -115,8 +146,14 @@ fn main() {
                         env: HashMap::new(),
                     })
                     .expect("start a terminal session");
-                    Trestle { session }
-                })
+                    Trestle {
+                        session,
+                        focus_handle: cx.focus_handle(),
+                    }
+                });
+                let focus_handle = view.read(cx).focus_handle.clone();
+                window.focus(&focus_handle, cx);
+                view
             },
         )
         .detach_and_log_err(cx);
@@ -127,6 +164,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::Modifiers;
 
     #[test]
     fn named_red_uses_the_red_palette_entry() {
@@ -136,5 +174,57 @@ mod tests {
     #[test]
     fn default_foreground_is_light_grey() {
         assert_eq!(colour_rgb(Color::Named(NamedColor::Foreground)), 0xe5e5e5);
+    }
+
+    fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
+        Keystroke {
+            modifiers,
+            key: key.to_owned(),
+            key_char: key_char.map(str::to_owned),
+        }
+    }
+
+    #[test]
+    fn printable_key_sends_its_character() {
+        let stroke = keystroke("a", Some("a"), Modifiers::default());
+        assert_eq!(key_bytes(&stroke), Some(b"a".to_vec()));
+    }
+
+    #[test]
+    fn ctrl_c_sends_etx() {
+        let stroke = keystroke(
+            "c",
+            None,
+            Modifiers {
+                control: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(key_bytes(&stroke), Some(vec![0x03]));
+    }
+
+    #[test]
+    fn enter_sends_carriage_return() {
+        let stroke = keystroke("enter", Some("\n"), Modifiers::default());
+        assert_eq!(key_bytes(&stroke), Some(b"\r".to_vec()));
+    }
+
+    #[test]
+    fn up_arrow_sends_csi_a() {
+        let stroke = keystroke("up", None, Modifiers::default());
+        assert_eq!(key_bytes(&stroke), Some(b"\x1b[A".to_vec()));
+    }
+
+    #[test]
+    fn command_chord_is_not_sent_to_the_session() {
+        let stroke = keystroke(
+            "c",
+            None,
+            Modifiers {
+                platform: true,
+                ..Modifiers::default()
+            },
+        );
+        assert_eq!(key_bytes(&stroke), None);
     }
 }
