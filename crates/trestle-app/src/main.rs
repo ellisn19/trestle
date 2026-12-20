@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Key, Session, SessionConfig, SessionId, SessionList, colour_value, default_name, grid_size,
-    key_bytes, runs,
+    Key, Session, SessionConfig, SessionList, colour_value, default_name, grid_size, key_bytes,
+    remove_exited, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -59,7 +59,7 @@ struct SelectSession {
     index: usize,
 }
 
-fn spawn_shell() -> Option<Session> {
+fn spawn_shell() -> std::io::Result<Session> {
     let shell = std::env::var("SHELL").unwrap_or_default();
     Session::spawn(SessionConfig {
         name: default_name(&shell),
@@ -67,7 +67,6 @@ fn spawn_shell() -> Option<Session> {
         working_directory: None,
         env: HashMap::new(),
     })
-    .ok()
 }
 
 struct Trestle {
@@ -100,9 +99,12 @@ impl Trestle {
     }
 
     fn new_session(&mut self) {
-        if let Some(session) = spawn_shell() {
-            self.sessions.add(session.name().to_owned(), session);
-            self.reset_view();
+        match spawn_shell() {
+            Ok(session) => {
+                self.sessions.add(session.name().to_owned(), session);
+                self.reset_view();
+            }
+            Err(error) => eprintln!("could not start a shell: {error}"),
         }
     }
 
@@ -111,23 +113,6 @@ impl Trestle {
         let closed = self.sessions.close(id);
         self.reset_view();
         closed
-    }
-
-    fn remove_exited(&mut self) -> bool {
-        let exited: Vec<SessionId> = self
-            .sessions
-            .entries()
-            .iter()
-            .filter(|entry| entry.value().has_exited())
-            .map(|entry| entry.id())
-            .collect();
-        for id in &exited {
-            self.sessions.close(*id);
-        }
-        if !exited.is_empty() {
-            self.reset_view();
-        }
-        !exited.is_empty()
     }
 
     fn is_empty(&self) -> bool {
@@ -358,14 +343,12 @@ fn main() {
                                 .timer(Duration::from_millis(16))
                                 .await;
                             let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                let output = this
-                                    .sessions
-                                    .entries()
-                                    .iter()
-                                    .filter(|entry| entry.value().take_output())
-                                    .count()
-                                    > 0;
-                                let removed = this.remove_exited();
+                                let output =
+                                    this.selected().is_some_and(|session| session.take_output());
+                                let removed = remove_exited(&mut this.sessions);
+                                if removed {
+                                    this.reset_view();
+                                }
                                 if this.is_empty() {
                                     cx.quit();
                                 } else if output || removed {

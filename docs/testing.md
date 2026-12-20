@@ -109,6 +109,8 @@ Run by hand after changes to the sidebar, session list, or shortcut code. Record
 
 **Result (2026-12-19, commit 42f92e2 and later):** step 6 passed. Clicking the first sidebar entry showed that session's output. The check was run by hand; an automated click did not reach the sidebar.
 
+**Result (2026-12-20, commit a79f748):** the teardown checks passed. Each run started an interactive shell that ignores SIGHUP, with a background and a foreground `sleep` job. Closing the session with Cmd+W, or with the window's close button, ended the app, the shell, and both jobs. Cmd+Q does nothing, because the app has no Cmd+Q binding. That gap is tracked in #6.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.

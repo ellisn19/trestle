@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell};
+use trestle_term::{Color, NamedColor, Session, SessionConfig, SessionList, Shell, remove_exited};
 
 struct TestHome(PathBuf);
 
@@ -319,6 +319,44 @@ fn closing_a_session_whose_shell_already_exited_ends_its_jobs() {
     session.close();
 
     wait_until_gone(&job, Duration::from_millis(100));
+}
+
+#[test]
+fn removing_exited_sessions_keeps_the_running_ones() {
+    let home = TestHome::new();
+    let exited = Session::spawn(SessionConfig {
+        name: "exited".to_owned(),
+        command: sh(&home, "exit 0"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+    let running = Session::spawn(SessionConfig {
+        name: "running".to_owned(),
+        command: sh(&home, "sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let mut sessions = SessionList::new();
+    sessions.add("exited".to_owned(), exited);
+    sessions.add("running".to_owned(), running);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sessions.entries()[0].value().has_exited() {
+        assert!(Instant::now() < deadline, "shell did not exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(remove_exited(&mut sessions));
+    let names: Vec<&str> = sessions
+        .entries()
+        .iter()
+        .map(|entry| entry.name())
+        .collect();
+    assert_eq!(names, ["running"]);
+    assert!(!remove_exited(&mut sessions));
 }
 
 fn wait_until_gone(pid: &str, timeout: Duration) {

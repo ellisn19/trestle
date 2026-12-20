@@ -6,6 +6,8 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use trestle_core::{SessionId, SessionList};
+
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
 use alacritty_terminal::grid::{Dimensions, Scroll};
@@ -241,6 +243,19 @@ impl Session {
         });
         Some(waiter)
     }
+}
+
+pub fn remove_exited(sessions: &mut SessionList<Session>) -> bool {
+    let exited: Vec<SessionId> = sessions
+        .entries()
+        .iter()
+        .filter(|entry| entry.value().has_exited())
+        .map(|entry| entry.id())
+        .collect();
+    for id in &exited {
+        sessions.close(*id);
+    }
+    !exited.is_empty()
 }
 
 impl Drop for Session {
