@@ -1,6 +1,6 @@
 # Testing strategy
 
-Trestle has no code yet. This document sets the plan so the first crates are written with tests in the right places. Sections marked **Proposal** are not decided and can change once code exists.
+This document sets the testing plan. Sections marked **Proposal** are not decided and can change once code exists.
 
 ## Test layers
 
@@ -76,6 +76,18 @@ Run through this before each release and after changes to rendering or the windo
 - [ ] Moving the window between a Retina and a non-Retina display redraws correctly
 - [ ] Option key works as Meta where configured
 - [ ] Quitting with running sessions behaves as specified
+
+## v0.1.0 check: top and resize (issue #1)
+
+Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or resize code. Record the result below with the date and commit.
+
+1. Build and start the app: `cargo build -p trestle-app`, then `./target/debug/trestle-app` from the repo root. Expect one 800x600 window with a shell prompt.
+2. Type `stty size` and press Enter. Expect `24 80`, the size the session starts with.
+3. Type `top` and press Enter. Expect the header and process list drawn across the window, with columns lined up and no leftover prompt text.
+4. Drag a window corner to resize it while `top` runs. Expect `top` to redraw to fill the new window. Press `q` to quit `top`, then run `stty size` again. Expect the new rows and columns.
+5. Close the window. Expect the window to close and no `trestle-app` process left running (`pgrep -fl trestle-app`).
+
+**Result:** not run yet. Step 4 is known to fail: the window does not send its size to the session, so the session keeps 24 rows and 80 columns after a resize.
 
 ## Not tested yet
 
