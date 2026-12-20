@@ -106,11 +106,11 @@ impl Trestle {
         }
     }
 
-    fn close_selected(&mut self) {
-        if let Some(id) = self.sessions.selected().map(|entry| entry.id()) {
-            self.sessions.close(id);
-            self.reset_view();
-        }
+    fn close_selected(&mut self) -> Option<Session> {
+        let id = self.sessions.selected().map(|entry| entry.id())?;
+        let closed = self.sessions.close(id);
+        self.reset_view();
+        closed
     }
 
     fn remove_exited(&mut self) -> bool {
@@ -252,8 +252,11 @@ impl Render for Trestle {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
-                this.close_selected();
+                let closed = this.close_selected();
                 if this.is_empty() {
+                    if let Some(session) = closed {
+                        session.close();
+                    }
                     cx.quit();
                 } else {
                     cx.notify();

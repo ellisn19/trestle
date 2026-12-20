@@ -107,6 +107,7 @@ pub struct Session {
 
 impl Session {
     pub fn spawn(config: SessionConfig) -> io::Result<Self> {
+        let _tty_guard = TTY_LOCK.lock().unwrap();
         let options = Options {
             shell: config.command,
             working_directory: config.working_directory,
@@ -216,29 +217,54 @@ impl Session {
             })
             .collect()
     }
+
+    pub fn close(mut self) {
+        if let Some(waiter) = self.shutdown() {
+            let _ = waiter.join();
+        }
+    }
+
+    fn shutdown(&mut self) -> Option<JoinHandle<()>> {
+        let _ = self.notifier.0.send(Msg::Shutdown);
+        let reader = self.reader.take()?;
+        let pid = self.pid;
+        let waiter = thread::spawn(move || {
+            if let Ok((event_loop, _)) = reader.join() {
+                let _tty_guard = TTY_LOCK.lock().unwrap();
+                drop(event_loop);
+            }
+        });
+        thread::spawn(move || {
+            thread::sleep(KILL_AFTER);
+            if child_is_running(pid) {
+                unsafe { libc::kill(-pid, libc::SIGKILL) };
+            }
+        });
+        Some(waiter)
+    }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.notifier.0.send(Msg::Shutdown);
-        if let Some(reader) = self.reader.take() {
-            let waited = Arc::new(AtomicBool::new(false));
-            let waited_flag = Arc::clone(&waited);
-            thread::spawn(move || {
-                if let Ok((event_loop, _)) = reader.join() {
-                    drop(event_loop);
-                }
-                waited_flag.store(true, Ordering::Release);
-            });
-            let pid = self.pid;
-            thread::spawn(move || {
-                thread::sleep(Duration::from_secs(2));
-                if !waited.load(Ordering::Acquire) {
-                    unsafe { libc::kill(pid, libc::SIGKILL) };
-                }
-            });
-        }
+        let _ = self.shutdown();
     }
+}
+
+static TTY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const KILL_AFTER: Duration = Duration::from_secs(2);
+
+fn child_is_running(pid: libc::pid_t) -> bool {
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let result = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    result == 0 && unsafe { info.si_pid() } == 0
 }
 
 #[cfg(test)]

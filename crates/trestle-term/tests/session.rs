@@ -242,6 +242,62 @@ fn dropping_a_session_whose_child_ignores_hup_returns_and_kills_it() {
     wait_until_gone(&pid, Duration::from_secs(5));
 }
 
+#[test]
+fn closing_a_session_returns_once_its_child_is_gone() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, "echo TRESTLE_PID=$$; trap '' HUP; sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_PID=");
+    let pid = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_PID="))
+        .expect("pid line")
+        .to_owned();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        session.close();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("close returned");
+
+    wait_until_gone(&pid, Duration::from_millis(100));
+}
+
+#[test]
+fn ending_a_session_also_ends_its_background_jobs() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(
+            &home,
+            "sleep 30 & echo TRESTLE_JOB=$!; trap '' HUP; sleep 30",
+        ),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+
+    session.close();
+
+    wait_until_gone(&job, Duration::from_millis(100));
+}
+
 fn wait_until_gone(pid: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {
