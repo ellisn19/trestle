@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Key, PaneTree, Session, SessionId, SessionList, colour_value, grid_size, key_bytes,
-    remove_exited, runs,
+    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, colour_value, grid_size,
+    key_bytes, remove_exited, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -51,7 +51,10 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     Some(key)
 }
 
-actions!(trestle, [NewSession, CloseSession]);
+actions!(
+    trestle,
+    [NewSession, CloseSession, SplitVertical, SplitHorizontal]
+);
 
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = trestle, no_json)]
@@ -59,10 +62,17 @@ struct SelectSession {
     index: usize,
 }
 
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = trestle, no_json)]
+struct FocusPane {
+    direction: Direction,
+}
+
 struct Trestle {
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     pane_sizes: HashMap<SessionId, (usize, usize)>,
+    grid: (usize, usize),
     focus_handle: FocusHandle,
     scroll_remainder: f32,
     sidebar_visible: bool,
@@ -100,15 +110,40 @@ impl Trestle {
         }
     }
 
-    fn new_session(&mut self) {
+    fn spawn_session(&mut self) -> Option<(SessionId, String)> {
         match Session::spawn_default_shell() {
             Ok(session) => {
                 let name = session.name().to_owned();
                 let id = self.sessions.add(name.clone(), session);
-                self.tabs.add(name, PaneTree::new(id));
-                self.reset_view();
+                Some((id, name))
             }
-            Err(error) => eprintln!("could not start a shell: {error}"),
+            Err(error) => {
+                eprintln!("could not start a shell: {error}");
+                None
+            }
+        }
+    }
+
+    fn new_session(&mut self) {
+        if let Some((id, name)) = self.spawn_session() {
+            self.tabs.add(name, PaneTree::new(id));
+            self.reset_view();
+        }
+    }
+
+    fn split_focused(&mut self, split: Split) {
+        if let Some((id, _)) = self.spawn_session() {
+            if let Some(tree) = self.tabs.selected_value_mut() {
+                tree.split(split, id);
+            }
+            self.reset_view();
+        }
+    }
+
+    fn move_focus(&mut self, direction: Direction) {
+        let (columns, rows) = self.grid;
+        if let Some(tree) = self.tabs.selected_value_mut() {
+            tree.move_focus(direction, columns, rows);
         }
     }
 
@@ -188,6 +223,7 @@ impl Render for Trestle {
             cell_width,
             LINE_HEIGHT,
         );
+        self.grid = grid;
         let panes = self
             .selected_tab()
             .map(|tree| tree.layout(grid.0, grid.1))
@@ -333,6 +369,18 @@ impl Render for Trestle {
                 this.select_tab(action.index);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &SplitVertical, _window, cx| {
+                this.split_focused(Split::Vertical);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &SplitHorizontal, _window, cx| {
+                this.split_focused(Split::Horizontal);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, action: &FocusPane, _window, cx| {
+                this.move_focus(action.direction);
+                cx.notify();
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 let Some(session) = this.focused_session() else {
                     return;
@@ -389,6 +437,36 @@ fn main() {
         cx.bind_keys([
             KeyBinding::new("cmd-t", NewSession, None),
             KeyBinding::new("cmd-w", CloseSession, None),
+            KeyBinding::new("cmd-d", SplitVertical, None),
+            KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
+            KeyBinding::new(
+                "cmd-alt-left",
+                FocusPane {
+                    direction: Direction::Left,
+                },
+                None,
+            ),
+            KeyBinding::new(
+                "cmd-alt-right",
+                FocusPane {
+                    direction: Direction::Right,
+                },
+                None,
+            ),
+            KeyBinding::new(
+                "cmd-alt-up",
+                FocusPane {
+                    direction: Direction::Up,
+                },
+                None,
+            ),
+            KeyBinding::new(
+                "cmd-alt-down",
+                FocusPane {
+                    direction: Direction::Down,
+                },
+                None,
+            ),
         ]);
         cx.bind_keys(
             [
@@ -449,6 +527,7 @@ fn main() {
                         sessions,
                         tabs,
                         pane_sizes: HashMap::new(),
+                        grid: (0, 0),
                         focus_handle: cx.focus_handle(),
                         scroll_remainder: 0.0,
                         sidebar_visible: true,

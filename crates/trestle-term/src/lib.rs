@@ -9,4 +9,4 @@ pub use alacritty_terminal::term::{Config, Term};
 pub use alacritty_terminal::tty::Shell;
 pub use alacritty_terminal::vte::ansi::{Color, NamedColor};
 pub use session::{Session, SessionConfig, remove_exited};
-pub use trestle_core::{PaneTree, SessionId, SessionList, default_name};
+pub use trestle_core::{Direction, PaneTree, SessionId, SessionList, Split, default_name};
