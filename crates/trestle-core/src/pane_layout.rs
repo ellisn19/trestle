@@ -227,6 +227,15 @@ impl PaneTree {
         }
     }
 
+    pub fn focus(&mut self, session: SessionId) -> bool {
+        if self.leaves().contains(&session) {
+            self.focused = session;
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn layout(&self, columns: usize, rows: usize) -> Vec<(SessionId, Rect)> {
         let mut panes = Vec::new();
         self.root.layout(
@@ -436,5 +445,20 @@ mod tests {
         assert_eq!(tree.focused(), id(1));
         assert!(tree.move_focus(Direction::Right, 80, 24));
         assert_eq!(tree.focused(), id(2));
+    }
+
+    #[test]
+    fn focus_moves_to_the_named_pane() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert!(tree.focus(id(1)));
+        assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn focus_of_an_unknown_pane_changes_nothing() {
+        let mut tree = PaneTree::new(id(1));
+        assert!(!tree.focus(id(9)));
+        assert_eq!(tree.focused(), id(1));
     }
 }
