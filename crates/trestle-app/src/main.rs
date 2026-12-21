@@ -1,15 +1,20 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Context, FocusHandle, IntoElement, KeyDownEvent, Keystroke, Render, ScrollDelta,
-    ScrollEvent, Window, WindowBounds, WindowOptions, div, font, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, FocusHandle, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
+    MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, TitlebarOptions, Window,
+    WindowBounds, WindowControlArea, WindowOptions, actions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use trestle_term::{Key, Session, SessionConfig, colour_value, grid_size, key_bytes, runs};
+use trestle_term::{
+    Key, Session, SessionList, colour_value, grid_size, key_bytes, remove_exited, runs,
+};
 
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
+const SIDEBAR_WIDTH: f32 = 160.0;
+const TOOLBAR_HEIGHT: f32 = 28.0;
+const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 
 fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     let modifiers = keystroke.modifiers;
@@ -44,11 +49,71 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     Some(key)
 }
 
+actions!(trestle, [NewSession, CloseSession]);
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = trestle, no_json)]
+struct SelectSession {
+    index: usize,
+}
+
 struct Trestle {
-    session: Session,
+    sessions: SessionList<Session>,
     focus_handle: FocusHandle,
     size: (usize, usize),
     scroll_remainder: f32,
+    sidebar_visible: bool,
+}
+
+impl Trestle {
+    fn selected(&self) -> Option<&Session> {
+        self.sessions.selected().map(|entry| entry.value())
+    }
+
+    fn toggle_sidebar(&mut self) {
+        self.sidebar_visible = !self.sidebar_visible;
+        self.reset_view();
+    }
+
+    fn reset_view(&mut self) {
+        self.size = (0, 0);
+        self.scroll_remainder = 0.0;
+    }
+
+    fn select(&mut self, index: usize) {
+        if self.sessions.select(index) {
+            self.reset_view();
+        }
+    }
+
+    fn new_session(&mut self) {
+        match Session::spawn_default_shell() {
+            Ok(session) => {
+                self.sessions.add(session.name().to_owned(), session);
+                self.reset_view();
+            }
+            Err(error) => eprintln!("could not start a shell: {error}"),
+        }
+    }
+
+    fn close_selected(&mut self) -> Option<Session> {
+        let id = self.sessions.selected().map(|entry| entry.id())?;
+        let closed = self.sessions.close(id);
+        self.reset_view();
+        closed
+    }
+
+    fn is_empty(&self) -> bool {
+        self.sessions.entries().is_empty()
+    }
+
+    fn close_all(&mut self) {
+        while let Some(id) = self.sessions.entries().first().map(|entry| entry.id()) {
+            if let Some(session) = self.sessions.close(id) {
+                session.close();
+            }
+        }
+    }
 }
 
 impl Render for Trestle {
@@ -61,22 +126,30 @@ impl Render for Trestle {
                 .expect("measure the terminal font"),
         );
         let viewport = window.viewport_size();
+        let sidebar_width = if self.sidebar_visible {
+            SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
         let grid = grid_size(
-            f32::from(viewport.width),
-            f32::from(viewport.height),
+            f32::from(viewport.width) - sidebar_width,
+            f32::from(viewport.height) - TOOLBAR_HEIGHT,
             cell_width,
             LINE_HEIGHT,
         );
         if grid != self.size {
-            self.session.resize(
-                grid.0,
-                grid.1,
-                cell_width.round() as u16,
-                LINE_HEIGHT.round() as u16,
-            );
+            if let Some(session) = self.sessions.selected_value_mut() {
+                session.resize(
+                    grid.0,
+                    grid.1,
+                    cell_width.round() as u16,
+                    LINE_HEIGHT.round() as u16,
+                );
+            }
             self.size = grid;
         }
-        let rows = self.session.rows().into_iter().map(|row| {
+        let screen = self.selected().map(Session::rows).unwrap_or_default();
+        let rows = screen.into_iter().map(|row| {
             div()
                 .flex()
                 .whitespace_nowrap()
@@ -87,14 +160,101 @@ impl Render for Trestle {
                         .child(run.text)
                 }))
         });
+        let selected_id = self.sessions.selected().map(|entry| entry.id());
+        let sidebar = self
+            .sessions
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                div()
+                    .px_2()
+                    .py_1()
+                    .text_color(rgb(0xdddddd))
+                    .when(selected_id == Some(entry.id()), |row| row.bg(rgb(0x3a3a3a)))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                            this.select(index);
+                            cx.notify();
+                        }),
+                    )
+                    .child(entry.name().to_owned())
+            });
+        let sidebar_panel = div()
+            .flex()
+            .flex_col()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .bg(rgb(0x181818))
+            .children(sidebar);
+        let toggle = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(px(24.))
+            .rounded_sm()
+            .hover(|style| style.bg(rgb(0x3a3a3a)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
+                    this.toggle_sidebar();
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .size(px(14.))
+                    .border_1()
+                    .border_color(rgb(0xbbbbbb))
+                    .rounded_sm()
+                    .child(
+                        div()
+                            .h_full()
+                            .w(px(5.))
+                            .border_r_1()
+                            .border_color(rgb(0xbbbbbb)),
+                    ),
+            );
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .h(px(TOOLBAR_HEIGHT))
+            .pl(px(TRAFFIC_LIGHT_INSET))
+            .pr_2()
+            .bg(rgb(0x181818))
+            .window_control_area(WindowControlArea::Drag)
+            .child(toggle);
         div()
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &NewSession, _window, cx| {
+                this.new_session();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
+                let closed = this.close_selected();
+                if this.is_empty() {
+                    if let Some(session) = closed {
+                        session.close();
+                    }
+                    cx.quit();
+                } else {
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
+                this.select(action.index);
+                cx.notify();
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                let application_cursor = this.session.application_cursor();
+                let Some(session) = this.selected() else {
+                    return;
+                };
                 if let Some(bytes) = key_from_keystroke(&event.keystroke)
-                    .and_then(|key| key_bytes(key, application_cursor))
+                    .and_then(|key| key_bytes(key, session.application_cursor()))
                 {
-                    this.session.send_input(&bytes);
+                    session.send_input(&bytes);
                     cx.notify();
                 }
             }))
@@ -107,7 +267,9 @@ impl Render for Trestle {
                 let whole = this.scroll_remainder.trunc();
                 this.scroll_remainder -= whole;
                 if whole != 0.0 {
-                    this.session.scroll(whole as i32);
+                    if let Some(session) = this.selected() {
+                        session.scroll(whole as i32);
+                    }
                     cx.notify();
                 }
             }))
@@ -118,7 +280,15 @@ impl Render for Trestle {
             .font_family("Menlo")
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
-            .children(rows)
+            .child(toolbar)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .when(self.sidebar_visible, |body| body.child(sidebar_panel))
+                    .child(div().flex().flex_col().flex_1().h_full().children(rows)),
+            )
     }
 }
 
@@ -130,10 +300,27 @@ fn main() {
             }
         })
         .detach();
+        cx.bind_keys([
+            KeyBinding::new("cmd-t", NewSession, None),
+            KeyBinding::new("cmd-w", CloseSession, None),
+        ]);
+        cx.bind_keys(
+            [
+                "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectSession { index }, None)),
+        );
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: None,
+                    appears_transparent: true,
+                    traffic_light_position: None,
+                }),
                 ..Default::default()
             },
             |window, cx| {
@@ -144,9 +331,15 @@ fn main() {
                                 .timer(Duration::from_millis(16))
                                 .await;
                             let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                if this.session.has_exited() {
+                                let output =
+                                    this.selected().is_some_and(|session| session.take_output());
+                                let removed = remove_exited(&mut this.sessions);
+                                if removed {
+                                    this.reset_view();
+                                }
+                                if this.is_empty() {
                                     cx.quit();
-                                } else if this.session.take_output() {
+                                } else if output || removed {
                                     cx.notify();
                                 }
                             });
@@ -156,21 +349,24 @@ fn main() {
                         }
                     })
                     .detach();
-                    let session = Session::spawn(SessionConfig {
-                        command: None,
-                        working_directory: None,
-                        env: HashMap::new(),
-                    })
-                    .expect("start a terminal session");
+                    let session = Session::spawn_default_shell().expect("start a terminal session");
+                    let mut sessions = SessionList::new();
+                    sessions.add(session.name().to_owned(), session);
                     Trestle {
-                        session,
+                        sessions,
                         focus_handle: cx.focus_handle(),
                         size: (0, 0),
                         scroll_remainder: 0.0,
+                        sidebar_visible: true,
                     }
                 });
                 let focus_handle = view.read(cx).focus_handle.clone();
                 window.focus(&focus_handle, cx);
+                let weak_view = view.downgrade();
+                window.on_window_should_close(cx, move |_window, cx| {
+                    let _ = weak_view.update(cx, |this: &mut Trestle, _| this.close_all());
+                    true
+                });
                 view
             },
         )

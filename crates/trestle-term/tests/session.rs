@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell};
+use trestle_term::{Color, NamedColor, Session, SessionConfig, SessionList, Shell, remove_exited};
 
 struct TestHome(PathBuf);
 
@@ -65,6 +65,7 @@ fn wait_for_marker(session: &Session, marker: &str) -> Vec<String> {
 fn new_session_in_tmp_prints_tmp_for_pwd() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "pwd; echo TRESTLE_DONE_1"),
         working_directory: Some(PathBuf::from("/tmp")),
         env: HashMap::new(),
@@ -86,6 +87,7 @@ fn new_session_in_tmp_prints_tmp_for_pwd() {
 fn keyboard_input_reaches_the_session() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "read line; echo got:$line; echo TRESTLE_DONE_2"),
         working_directory: None,
         env: HashMap::new(),
@@ -105,6 +107,7 @@ fn keyboard_input_reaches_the_session() {
 fn colour_output_is_kept_in_the_grid() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(
             &home,
             "printf '\\033[31mred\\033[0m\\n'; echo TRESTLE_DONE_3",
@@ -124,6 +127,7 @@ fn colour_output_is_kept_in_the_grid() {
 fn inverse_video_swaps_foreground_and_background() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "printf '\\033[7mX\\033[0m\\n'; echo TRESTLE_DONE_10"),
         working_directory: None,
         env: HashMap::new(),
@@ -146,6 +150,7 @@ fn inverse_video_swaps_foreground_and_background() {
 fn resize_reaches_the_pty() {
     let home = TestHome::new();
     let mut session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "read go; stty size; echo TRESTLE_DONE_4"),
         working_directory: None,
         env: HashMap::new(),
@@ -167,6 +172,7 @@ fn resize_reaches_the_pty() {
 fn dropping_session_ends_the_process_and_returns() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "echo TRESTLE_PID=$$; sleep 30"),
         working_directory: None,
         env: HashMap::new(),
@@ -189,18 +195,191 @@ fn dropping_session_ends_the_process_and_returns() {
         .recv_timeout(Duration::from_secs(5))
         .expect("drop returned within 5 seconds");
 
-    let still_running = Command::new("kill")
-        .args(["-0", &pid])
-        .status()
-        .expect("run kill")
-        .success();
-    assert!(!still_running, "child {pid} is still running");
+    wait_until_gone(&pid, Duration::from_secs(5));
+}
+
+#[test]
+fn a_session_keeps_the_name_it_was_given() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "vim".to_owned(),
+        command: sh(&home, "true"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    assert_eq!(session.name(), "vim");
+}
+
+#[test]
+fn dropping_a_session_whose_child_ignores_hup_returns_and_kills_it() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, "echo TRESTLE_PID=$$; trap '' HUP; sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_PID=");
+    let pid = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_PID="))
+        .expect("pid line")
+        .to_owned();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        drop(session);
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(1))
+        .expect("drop returned within 1 second");
+
+    wait_until_gone(&pid, Duration::from_secs(5));
+}
+
+#[test]
+fn closing_a_session_returns_once_its_child_is_gone() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, "echo TRESTLE_PID=$$; trap '' HUP; sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_PID=");
+    let pid = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_PID="))
+        .expect("pid line")
+        .to_owned();
+
+    let (done_tx, done_rx) = mpsc::channel();
+    thread::spawn(move || {
+        session.close();
+        let _ = done_tx.send(());
+    });
+    done_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("close returned");
+
+    wait_until_gone(&pid, Duration::from_millis(100));
+}
+
+#[test]
+fn ending_a_session_also_ends_its_background_jobs() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(
+            &home,
+            "set -m; sleep 30 & echo TRESTLE_JOB=$!; trap '' HUP; sleep 30",
+        ),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+
+    session.close();
+
+    wait_until_gone(&job, Duration::from_millis(100));
+}
+
+#[test]
+fn closing_a_session_whose_shell_already_exited_ends_its_jobs() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, "set -m; sleep 30 & echo TRESTLE_JOB=$!; exit 0"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+
+    session.close();
+
+    wait_until_gone(&job, Duration::from_millis(100));
+}
+
+#[test]
+fn removing_exited_sessions_keeps_the_running_ones() {
+    let home = TestHome::new();
+    let exited = Session::spawn(SessionConfig {
+        name: "exited".to_owned(),
+        command: sh(&home, "exit 0"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+    let running = Session::spawn(SessionConfig {
+        name: "running".to_owned(),
+        command: sh(&home, "sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    let mut sessions = SessionList::new();
+    sessions.add("exited".to_owned(), exited);
+    sessions.add("running".to_owned(), running);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !sessions.entries()[0].value().has_exited() {
+        assert!(Instant::now() < deadline, "shell did not exit");
+        thread::sleep(Duration::from_millis(10));
+    }
+
+    assert!(remove_exited(&mut sessions));
+    let names: Vec<&str> = sessions
+        .entries()
+        .iter()
+        .map(|entry| entry.name())
+        .collect();
+    assert_eq!(names, ["running"]);
+    assert!(!remove_exited(&mut sessions));
+}
+
+fn wait_until_gone(pid: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let alive = Command::new("kill")
+            .args(["-0", pid])
+            .status()
+            .expect("run kill")
+            .success();
+        if !alive {
+            return;
+        }
+        assert!(Instant::now() < deadline, "child {pid} is still running");
+        thread::sleep(Duration::from_millis(50));
+    }
 }
 
 #[test]
 fn cursor_position_reply_is_sent_back_to_the_pty() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(
             &home,
             "stty -icanon -echo min 0 time 30; printf '\\033[6n'; reply=$(dd bs=1 count=6 2>/dev/null | tr '\\033' '^'); echo TRESTLE_REPLY:$reply; echo TRESTLE_DONE_6",
@@ -221,6 +400,7 @@ fn cursor_position_reply_is_sent_back_to_the_pty() {
 fn scrolling_shows_older_output_and_input_returns_to_the_bottom() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(
             &home,
             "i=1; while [ $i -le 100 ]; do echo L$i; i=$((i+1)); done; echo TRESTLE_DONE_8; read go; echo TRESTLE_DONE_9",
@@ -250,6 +430,7 @@ fn scrolling_shows_older_output_and_input_returns_to_the_bottom() {
 fn output_sets_the_flag_until_it_is_taken() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
         command: sh(&home, "echo TRESTLE_WAKE; read go; echo TRESTLE_WAKE_2"),
         working_directory: None,
         env: HashMap::new(),

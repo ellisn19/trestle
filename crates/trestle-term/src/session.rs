@@ -3,7 +3,10 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
-use std::thread::JoinHandle;
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+use trestle_core::{SessionId, SessionList, default_name};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -21,6 +24,7 @@ const DEFAULT_CELL_WIDTH: u16 = 8;
 const DEFAULT_CELL_HEIGHT: u16 = 16;
 
 pub struct SessionConfig {
+    pub name: String,
     pub command: Option<Shell>,
     pub working_directory: Option<PathBuf>,
     pub env: HashMap<String, String>,
@@ -95,14 +99,17 @@ fn visible_line(term: &Term<Events>, line: usize) -> Line {
 }
 
 pub struct Session {
+    name: String,
     term: Arc<FairMutex<Term<Events>>>,
     notifier: Notifier,
     events: Events,
+    pid: libc::pid_t,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
 }
 
 impl Session {
     pub fn spawn(config: SessionConfig) -> io::Result<Self> {
+        let _tty_guard = TTY_LOCK.lock().unwrap();
         let options = Options {
             shell: config.command,
             working_directory: config.working_directory,
@@ -114,6 +121,7 @@ impl Session {
             window_size(COLUMNS, LINES, DEFAULT_CELL_WIDTH, DEFAULT_CELL_HEIGHT),
             0,
         )?;
+        let pid = pty.child().id() as libc::pid_t;
         let events = Events::default();
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
@@ -135,11 +143,27 @@ impl Session {
         let notifier = Notifier(sender);
         let reader = event_loop.spawn();
         Ok(Self {
+            name: config.name,
             term,
             notifier,
             events,
+            pid,
             reader: Some(reader),
         })
+    }
+
+    pub fn spawn_default_shell() -> io::Result<Self> {
+        let shell = std::env::var("SHELL").unwrap_or_default();
+        Self::spawn(SessionConfig {
+            name: default_name(&shell),
+            command: None,
+            working_directory: None,
+            env: HashMap::new(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
     }
 
     pub fn send_input(&self, bytes: &[u8]) {
@@ -205,13 +229,64 @@ impl Session {
             })
             .collect()
     }
+
+    pub fn close(mut self) {
+        if let Some(waiter) = self.shutdown() {
+            let _ = waiter.join();
+            kill_session(self.pid);
+        }
+    }
+
+    fn shutdown(&mut self) -> Option<JoinHandle<()>> {
+        let _ = self.notifier.0.send(Msg::Shutdown);
+        let reader = self.reader.take()?;
+        let pid = self.pid;
+        let waiter = thread::spawn(move || {
+            if let Ok((event_loop, _)) = reader.join() {
+                let _tty_guard = TTY_LOCK.lock().unwrap();
+                drop(event_loop);
+            }
+        });
+        thread::spawn(move || {
+            thread::sleep(KILL_AFTER);
+            kill_session(pid);
+        });
+        Some(waiter)
+    }
+}
+
+pub fn remove_exited(sessions: &mut SessionList<Session>) -> bool {
+    let exited: Vec<SessionId> = sessions
+        .entries()
+        .iter()
+        .filter(|entry| entry.value().has_exited())
+        .map(|entry| entry.id())
+        .collect();
+    for id in &exited {
+        sessions.close(*id);
+    }
+    !exited.is_empty()
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = self.notifier.0.send(Msg::Shutdown);
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
+        let _ = self.shutdown();
+    }
+}
+
+static TTY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+const KILL_AFTER: Duration = Duration::from_secs(2);
+
+fn kill_session(session: libc::pid_t) {
+    let mut pids: Vec<libc::pid_t> = vec![0; 32768];
+    let buffer_bytes = pids.len() * std::mem::size_of::<libc::pid_t>();
+    let count =
+        unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buffer_bytes as libc::c_int) };
+    let count = usize::try_from(count).unwrap_or(0);
+    for pid in pids.into_iter().take(count) {
+        if pid > 0 && unsafe { libc::getsid(pid) } == session {
+            unsafe { libc::kill(pid, libc::SIGKILL) };
         }
     }
 }

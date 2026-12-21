@@ -8,5 +8,5 @@ pub use render::{Run, colour_value, grid_size, runs};
 pub use alacritty_terminal::term::{Config, Term};
 pub use alacritty_terminal::tty::Shell;
 pub use alacritty_terminal::vte::ansi::{Color, NamedColor};
-pub use session::{Session, SessionConfig};
-pub use trestle_core::SessionId;
+pub use session::{Session, SessionConfig, remove_exited};
+pub use trestle_core::{SessionId, SessionList, default_name};
