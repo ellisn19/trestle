@@ -349,14 +349,14 @@ fn removing_exited_sessions_keeps_the_running_ones() {
         thread::sleep(Duration::from_millis(10));
     }
 
-    assert!(remove_exited(&mut sessions));
+    assert_eq!(remove_exited(&mut sessions).len(), 1);
     let names: Vec<&str> = sessions
         .entries()
         .iter()
         .map(|entry| entry.name())
         .collect();
     assert_eq!(names, ["running"]);
-    assert!(!remove_exited(&mut sessions));
+    assert!(remove_exited(&mut sessions).is_empty());
 }
 
 fn wait_until_gone(pid: &str, timeout: Duration) {
