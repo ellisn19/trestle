@@ -98,6 +98,11 @@ fn visible_line(term: &Term<Events>, line: usize) -> Line {
     Line(line as i32 - term.grid().display_offset() as i32)
 }
 
+fn cursor_row(line: i32, display_offset: usize, screen_lines: usize) -> Option<usize> {
+    let row = line.checked_add(i32::try_from(display_offset).ok()?)?;
+    usize::try_from(row).ok().filter(|row| *row < screen_lines)
+}
+
 pub struct Session {
     name: String,
     term: Arc<FairMutex<Term<Events>>>,
@@ -191,6 +196,20 @@ impl Session {
 
     pub fn application_cursor(&self) -> bool {
         self.term.lock().mode().contains(TermMode::APP_CURSOR)
+    }
+
+    pub fn cursor(&self) -> Option<(usize, usize)> {
+        let term = self.term.lock();
+        if !term.mode().contains(TermMode::SHOW_CURSOR) {
+            return None;
+        }
+        let point = term.grid().cursor.point;
+        let row = cursor_row(
+            point.line.0,
+            term.grid().display_offset(),
+            term.screen_lines(),
+        )?;
+        Some((row, point.column.0))
     }
 
     pub fn cell(&self, line: usize, column: usize) -> (char, Color, Color) {
@@ -329,5 +348,25 @@ mod tests {
         let size = window_size(100, 33, 8, 18);
         assert_eq!((size.num_cols, size.num_lines), (100, 33));
         assert_eq!((size.cell_width, size.cell_height), (8, 18));
+    }
+
+    #[test]
+    fn the_first_screen_line_is_the_first_row_when_not_scrolled() {
+        assert_eq!(cursor_row(0, 0, 24), Some(0));
+    }
+
+    #[test]
+    fn a_cursor_scrolled_past_the_bottom_is_not_on_screen() {
+        assert_eq!(cursor_row(23, 2, 24), None);
+    }
+
+    #[test]
+    fn scrolling_back_moves_the_cursor_down_the_screen() {
+        assert_eq!(cursor_row(0, 2, 24), Some(2));
+    }
+
+    #[test]
+    fn a_cursor_in_history_is_not_on_screen() {
+        assert_eq!(cursor_row(-1, 0, 24), None);
     }
 }
