@@ -94,6 +94,12 @@ impl Trestle {
         }
     }
 
+    fn focus_pane(&mut self, session: SessionId) {
+        if let Some(tree) = self.tabs.selected_value_mut() {
+            tree.focus(session);
+        }
+    }
+
     fn new_session(&mut self) {
         match Session::spawn_default_shell() {
             Ok(session) => {
@@ -200,10 +206,13 @@ impl Render for Trestle {
                 self.pane_sizes.insert(*id, pane_size);
             }
         }
+        let focused_pane = self.selected_tab().map(PaneTree::focused);
         let pane_views = panes.iter().map(|(id, rect)| {
+            let session_id = *id;
+            let focused = focused_pane == Some(session_id);
             let screen = self
                 .sessions
-                .get(*id)
+                .get(session_id)
                 .map(Session::rows)
                 .unwrap_or_default();
             let rows = screen.into_iter().map(|row| {
@@ -224,6 +233,15 @@ impl Render for Trestle {
                 .w(px(rect.columns as f32 * cell_width))
                 .h(px(rect.rows as f32 * LINE_HEIGHT))
                 .overflow_hidden()
+                .border_1()
+                .border_color(rgb(if focused { 0x5a5a5a } else { 0x202020 }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                        this.focus_pane(session_id);
+                        cx.notify();
+                    }),
+                )
                 .children(rows)
         });
         let selected_tab = self.tabs.selected().map(|entry| entry.id());
