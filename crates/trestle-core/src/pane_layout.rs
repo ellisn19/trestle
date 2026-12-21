@@ -14,6 +14,29 @@ pub enum Direction {
     Down,
 }
 
+impl Direction {
+    fn gap_and_offset(self, from: Rect, to: Rect) -> Option<(usize, usize)> {
+        let rows_overlap = to.row < from.row + from.rows && from.row < to.row + to.rows;
+        let columns_overlap =
+            to.column < from.column + from.columns && from.column < to.column + to.columns;
+        match self {
+            Direction::Right if rows_overlap && to.column >= from.column + from.columns => {
+                Some((to.column - (from.column + from.columns), to.row))
+            }
+            Direction::Left if rows_overlap && to.column + to.columns <= from.column => {
+                Some((from.column - (to.column + to.columns), to.row))
+            }
+            Direction::Down if columns_overlap && to.row >= from.row + from.rows => {
+                Some((to.row - (from.row + from.rows), to.column))
+            }
+            Direction::Up if columns_overlap && to.row + to.rows <= from.row => {
+                Some((from.row - (to.row + to.rows), to.column))
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rect {
     pub column: usize,
@@ -181,6 +204,29 @@ impl PaneTree {
         Some(heir)
     }
 
+    pub fn move_focus(&mut self, direction: Direction, columns: usize, rows: usize) -> bool {
+        let panes = self.layout(columns, rows);
+        let Some(&(_, from)) = panes.iter().find(|(session, _)| *session == self.focused) else {
+            return false;
+        };
+        let nearest = panes
+            .iter()
+            .filter(|(session, _)| *session != self.focused)
+            .filter_map(|&(session, rect)| {
+                direction
+                    .gap_and_offset(from, rect)
+                    .map(|key| (key, session))
+            })
+            .min_by_key(|&(key, _)| key);
+        match nearest {
+            Some((_, session)) => {
+                self.focused = session;
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn layout(&self, columns: usize, rows: usize) -> Vec<(SessionId, Rect)> {
         let mut panes = Vec::new();
         self.root.layout(
@@ -338,5 +384,57 @@ mod tests {
                 (id(3), rect(40, 12, 40, 12)),
             ]
         );
+    }
+
+    #[test]
+    fn focus_moves_left_and_right_across_a_vertical_split() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert!(tree.move_focus(Direction::Left, 80, 24));
+        assert_eq!(tree.focused(), id(1));
+        assert!(tree.move_focus(Direction::Right, 80, 24));
+        assert_eq!(tree.focused(), id(2));
+    }
+
+    #[test]
+    fn focus_moves_down_and_up_across_a_horizontal_split() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Horizontal, id(2));
+        tree.move_focus(Direction::Up, 80, 24);
+        assert_eq!(tree.focused(), id(1));
+        assert!(tree.move_focus(Direction::Down, 80, 24));
+        assert_eq!(tree.focused(), id(2));
+    }
+
+    #[test]
+    fn focus_stays_put_when_no_pane_lies_that_way() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.move_focus(Direction::Left, 80, 24);
+        assert!(!tree.move_focus(Direction::Left, 80, 24));
+        assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn focus_moves_to_the_pane_beside_the_focused_one_in_a_nested_split() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.split(Split::Horizontal, id(3));
+        assert!(tree.move_focus(Direction::Up, 80, 24));
+        assert_eq!(tree.focused(), id(2));
+        assert!(tree.move_focus(Direction::Left, 80, 24));
+        assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn focus_moves_to_the_nearest_pane_when_several_lie_that_way() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.split(Split::Vertical, id(3));
+        tree.move_focus(Direction::Left, 80, 24);
+        tree.move_focus(Direction::Left, 80, 24);
+        assert_eq!(tree.focused(), id(1));
+        assert!(tree.move_focus(Direction::Right, 80, 24));
+        assert_eq!(tree.focused(), id(2));
     }
 }
