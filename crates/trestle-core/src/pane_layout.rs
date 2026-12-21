@@ -19,22 +19,30 @@ impl Direction {
         let rows_overlap = to.row < from.row + from.rows && from.row < to.row + to.rows;
         let columns_overlap =
             to.column < from.column + from.columns && from.column < to.column + to.columns;
+        let row_offset =
+            doubled_centre(to.row, to.rows).abs_diff(doubled_centre(from.row, from.rows));
+        let column_offset = doubled_centre(to.column, to.columns)
+            .abs_diff(doubled_centre(from.column, from.columns));
         match self {
             Direction::Right if rows_overlap && to.column >= from.column + from.columns => {
-                Some((to.column - (from.column + from.columns), to.row))
+                Some((to.column - (from.column + from.columns), row_offset))
             }
             Direction::Left if rows_overlap && to.column + to.columns <= from.column => {
-                Some((from.column - (to.column + to.columns), to.row))
+                Some((from.column - (to.column + to.columns), row_offset))
             }
             Direction::Down if columns_overlap && to.row >= from.row + from.rows => {
-                Some((to.row - (from.row + from.rows), to.column))
+                Some((to.row - (from.row + from.rows), column_offset))
             }
             Direction::Up if columns_overlap && to.row + to.rows <= from.row => {
-                Some((from.row - (to.row + to.rows), to.column))
+                Some((from.row - (to.row + to.rows), column_offset))
             }
             _ => None,
         }
     }
+}
+
+fn doubled_centre(start: usize, length: usize) -> usize {
+    2 * start + length
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +193,20 @@ impl PaneTree {
         let mut leaves = Vec::new();
         self.root.collect_leaves(&mut leaves);
         leaves
+    }
+
+    pub fn can_split(&self, split: Split, columns: usize, rows: usize) -> bool {
+        let Some(&(_, area)) = self
+            .layout(columns, rows)
+            .iter()
+            .find(|(session, _)| *session == self.focused)
+        else {
+            return false;
+        };
+        match split {
+            Split::Vertical => area.columns >= 2,
+            Split::Horizontal => area.rows >= 2,
+        }
     }
 
     pub fn split(&mut self, split: Split, session: SessionId) {
@@ -460,5 +482,26 @@ mod tests {
         let mut tree = PaneTree::new(id(1));
         assert!(!tree.focus(id(9)));
         assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn focus_moves_to_the_pane_whose_centre_is_closest_when_several_touch_the_focused_pane() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.split(Split::Horizontal, id(3));
+        tree.focus(id(2));
+        tree.split(Split::Horizontal, id(4));
+        tree.focus(id(1));
+        assert!(tree.move_focus(Direction::Right, 80, 24));
+        assert_eq!(tree.focused(), id(4));
+    }
+
+    #[test]
+    fn a_pane_too_small_to_halve_cannot_be_split() {
+        let tree = PaneTree::new(id(1));
+        assert!(!tree.can_split(Split::Vertical, 1, 24));
+        assert!(tree.can_split(Split::Vertical, 2, 24));
+        assert!(!tree.can_split(Split::Horizontal, 80, 1));
+        assert!(tree.can_split(Split::Horizontal, 80, 2));
     }
 }

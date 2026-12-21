@@ -132,6 +132,13 @@ impl Trestle {
     }
 
     fn split_focused(&mut self, split: Split) {
+        let (columns, rows) = self.grid;
+        if !self
+            .selected_tab()
+            .is_some_and(|tree| tree.can_split(split, columns, rows))
+        {
+            return;
+        }
         if let Some((id, _)) = self.spawn_session() {
             if let Some(tree) = self.tabs.selected_value_mut() {
                 tree.split(split, id);
