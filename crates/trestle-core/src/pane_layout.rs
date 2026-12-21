@@ -1,0 +1,202 @@
+use crate::SessionId;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Split {
+    Vertical,
+    Horizontal,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Node {
+    Pane(SessionId),
+    Split {
+        split: Split,
+        first: Box<Node>,
+        second: Box<Node>,
+    },
+}
+
+#[derive(Debug)]
+pub struct PaneTree {
+    root: Node,
+    focused: SessionId,
+}
+
+impl Node {
+    fn first_leaf(&self) -> SessionId {
+        match self {
+            Node::Pane(session) => *session,
+            Node::Split { first, .. } => first.first_leaf(),
+        }
+    }
+
+    fn collect_leaves(&self, leaves: &mut Vec<SessionId>) {
+        match self {
+            Node::Pane(session) => leaves.push(*session),
+            Node::Split { first, second, .. } => {
+                first.collect_leaves(leaves);
+                second.collect_leaves(leaves);
+            }
+        }
+    }
+
+    fn split_pane(&mut self, target: SessionId, split: Split, session: SessionId) -> bool {
+        if matches!(self, Node::Pane(pane) if *pane == target) {
+            *self = Node::Split {
+                split,
+                first: Box::new(Node::Pane(target)),
+                second: Box::new(Node::Pane(session)),
+            };
+            return true;
+        }
+        match self {
+            Node::Pane(_) => false,
+            Node::Split { first, second, .. } => {
+                first.split_pane(target, split, session)
+                    || second.split_pane(target, split, session)
+            }
+        }
+    }
+
+    fn remove_pane(&mut self, target: SessionId) -> Option<SessionId> {
+        let Node::Split { first, second, .. } = self else {
+            return None;
+        };
+        if **first == Node::Pane(target) {
+            let sibling = std::mem::replace(second.as_mut(), Node::Pane(target));
+            let heir = sibling.first_leaf();
+            *self = sibling;
+            return Some(heir);
+        }
+        if **second == Node::Pane(target) {
+            let sibling = std::mem::replace(first.as_mut(), Node::Pane(target));
+            let heir = sibling.first_leaf();
+            *self = sibling;
+            return Some(heir);
+        }
+        first
+            .remove_pane(target)
+            .or_else(|| second.remove_pane(target))
+    }
+}
+
+impl PaneTree {
+    pub fn new(session: SessionId) -> Self {
+        Self {
+            root: Node::Pane(session),
+            focused: session,
+        }
+    }
+
+    pub fn focused(&self) -> SessionId {
+        self.focused
+    }
+
+    pub fn leaves(&self) -> Vec<SessionId> {
+        let mut leaves = Vec::new();
+        self.root.collect_leaves(&mut leaves);
+        leaves
+    }
+
+    pub fn split(&mut self, split: Split, session: SessionId) {
+        if self.root.split_pane(self.focused, split, session) {
+            self.focused = session;
+        }
+    }
+
+    pub fn close(&mut self, session: SessionId) -> Option<SessionId> {
+        if self.leaves().len() < 2 {
+            return None;
+        }
+        let heir = self.root.remove_pane(session)?;
+        if self.focused == session {
+            self.focused = heir;
+        }
+        Some(heir)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(value: u64) -> SessionId {
+        SessionId::new(value)
+    }
+
+    #[test]
+    fn a_new_tree_has_one_focused_pane() {
+        let tree = PaneTree::new(id(1));
+        assert_eq!(tree.leaves(), vec![id(1)]);
+        assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn a_split_adds_the_new_pane_after_the_focused_one_and_focuses_it() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert_eq!(tree.leaves(), vec![id(1), id(2)]);
+        assert_eq!(tree.focused(), id(2));
+    }
+
+    #[test]
+    fn splitting_the_focused_pane_again_nests_inside_it() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.split(Split::Horizontal, id(3));
+        assert_eq!(tree.leaves(), vec![id(1), id(2), id(3)]);
+        assert_eq!(tree.focused(), id(3));
+    }
+
+    #[test]
+    fn closing_one_of_two_panes_leaves_the_other() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert_eq!(tree.close(id(2)), Some(id(1)));
+        assert_eq!(tree.leaves(), vec![id(1)]);
+        assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn closing_an_unfocused_pane_keeps_focus_where_it_was() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert_eq!(tree.close(id(1)), Some(id(2)));
+        assert_eq!(tree.leaves(), vec![id(2)]);
+        assert_eq!(tree.focused(), id(2));
+    }
+
+    #[test]
+    fn closing_a_pane_in_a_nested_split_gives_its_space_to_the_sibling() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.split(Split::Horizontal, id(3));
+        assert_eq!(tree.close(id(2)), Some(id(3)));
+        assert_eq!(tree.leaves(), vec![id(1), id(3)]);
+    }
+
+    #[test]
+    fn closing_the_only_pane_is_refused_and_changes_nothing() {
+        let mut tree = PaneTree::new(id(1));
+        assert_eq!(tree.close(id(1)), None);
+        assert_eq!(tree.leaves(), vec![id(1)]);
+        assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn closing_an_unknown_pane_changes_nothing() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert_eq!(tree.close(id(9)), None);
+        assert_eq!(tree.leaves(), vec![id(1), id(2)]);
+        assert_eq!(tree.focused(), id(2));
+    }
+}
