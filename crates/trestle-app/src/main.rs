@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
@@ -8,8 +7,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Key, Session, SessionConfig, SessionList, colour_value, default_name, grid_size, key_bytes,
-    remove_exited, runs,
+    Key, Session, SessionList, colour_value, grid_size, key_bytes, remove_exited, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -59,16 +57,6 @@ struct SelectSession {
     index: usize,
 }
 
-fn spawn_shell() -> std::io::Result<Session> {
-    let shell = std::env::var("SHELL").unwrap_or_default();
-    Session::spawn(SessionConfig {
-        name: default_name(&shell),
-        command: None,
-        working_directory: None,
-        env: HashMap::new(),
-    })
-}
-
 struct Trestle {
     sessions: SessionList<Session>,
     focus_handle: FocusHandle,
@@ -99,7 +87,7 @@ impl Trestle {
     }
 
     fn new_session(&mut self) {
-        match spawn_shell() {
+        match Session::spawn_default_shell() {
             Ok(session) => {
                 self.sessions.add(session.name().to_owned(), session);
                 self.reset_view();
@@ -361,7 +349,7 @@ fn main() {
                         }
                     })
                     .detach();
-                    let session = spawn_shell().expect("start a terminal session");
+                    let session = Session::spawn_default_shell().expect("start a terminal session");
                     let mut sessions = SessionList::new();
                     sessions.add(session.name().to_owned(), session);
                     Trestle {

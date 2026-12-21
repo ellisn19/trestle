@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use trestle_core::{SessionId, SessionList};
+use trestle_core::{SessionId, SessionList, default_name};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -152,6 +152,16 @@ impl Session {
         })
     }
 
+    pub fn spawn_default_shell() -> io::Result<Self> {
+        let shell = std::env::var("SHELL").unwrap_or_default();
+        Self::spawn(SessionConfig {
+            name: default_name(&shell),
+            command: None,
+            working_directory: None,
+            env: HashMap::new(),
+        })
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -269,7 +279,7 @@ static TTY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const KILL_AFTER: Duration = Duration::from_secs(2);
 
 fn kill_session(session: libc::pid_t) {
-    let mut pids = vec![0 as libc::pid_t; 32768];
+    let mut pids: Vec<libc::pid_t> = vec![0; 32768];
     let buffer_bytes = pids.len() * std::mem::size_of::<libc::pid_t>();
     let count =
         unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), buffer_bytes as libc::c_int) };
