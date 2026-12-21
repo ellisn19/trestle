@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui::{
@@ -7,7 +8,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Key, Session, SessionList, colour_value, grid_size, key_bytes, remove_exited, runs,
+    Key, PaneTree, Session, SessionId, SessionList, colour_value, grid_size, key_bytes,
+    remove_exited, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -59,15 +61,21 @@ struct SelectSession {
 
 struct Trestle {
     sessions: SessionList<Session>,
+    tabs: SessionList<PaneTree>,
+    pane_sizes: HashMap<SessionId, (usize, usize)>,
     focus_handle: FocusHandle,
-    size: (usize, usize),
     scroll_remainder: f32,
     sidebar_visible: bool,
 }
 
 impl Trestle {
-    fn selected(&self) -> Option<&Session> {
-        self.sessions.selected().map(|entry| entry.value())
+    fn selected_tab(&self) -> Option<&PaneTree> {
+        self.tabs.selected().map(|entry| entry.value())
+    }
+
+    fn focused_session(&self) -> Option<&Session> {
+        let id = self.selected_tab()?.focused();
+        self.sessions.get(id)
     }
 
     fn toggle_sidebar(&mut self) {
@@ -76,12 +84,12 @@ impl Trestle {
     }
 
     fn reset_view(&mut self) {
-        self.size = (0, 0);
+        self.pane_sizes.clear();
         self.scroll_remainder = 0.0;
     }
 
-    fn select(&mut self, index: usize) {
-        if self.sessions.select(index) {
+    fn select_tab(&mut self, index: usize) {
+        if self.tabs.select(index) {
             self.reset_view();
         }
     }
@@ -89,27 +97,64 @@ impl Trestle {
     fn new_session(&mut self) {
         match Session::spawn_default_shell() {
             Ok(session) => {
-                self.sessions.add(session.name().to_owned(), session);
+                let name = session.name().to_owned();
+                let id = self.sessions.add(name.clone(), session);
+                self.tabs.add(name, PaneTree::new(id));
                 self.reset_view();
             }
             Err(error) => eprintln!("could not start a shell: {error}"),
         }
     }
 
-    fn close_selected(&mut self) -> Option<Session> {
-        let id = self.sessions.selected().map(|entry| entry.id())?;
-        let closed = self.sessions.close(id);
+    fn close_selected_tab(&mut self) -> Vec<Session> {
+        let Some(tab) = self.tabs.selected().map(|entry| entry.id()) else {
+            return Vec::new();
+        };
+        let closed = self.take_tab_sessions(tab);
         self.reset_view();
         closed
     }
 
-    fn is_empty(&self) -> bool {
-        self.sessions.entries().is_empty()
+    fn take_tab_sessions(&mut self, tab: SessionId) -> Vec<Session> {
+        let Some(tree) = self.tabs.close(tab) else {
+            return Vec::new();
+        };
+        tree.leaves()
+            .into_iter()
+            .filter_map(|id| {
+                self.pane_sizes.remove(&id);
+                self.sessions.close(id)
+            })
+            .collect()
+    }
+
+    fn forget_exited_panes(&mut self, exited: Vec<SessionId>) {
+        for session in exited {
+            self.pane_sizes.remove(&session);
+            let Some(tab) = self
+                .tabs
+                .entries()
+                .iter()
+                .find(|entry| entry.value().leaves().contains(&session))
+                .map(|entry| entry.id())
+            else {
+                continue;
+            };
+            let only_pane = self
+                .tabs
+                .get(tab)
+                .is_some_and(|tree| tree.leaves().len() == 1);
+            if only_pane {
+                self.tabs.close(tab);
+            } else if let Some(tree) = self.tabs.get_mut(tab) {
+                tree.close(session);
+            }
+        }
     }
 
     fn close_all(&mut self) {
-        while let Some(id) = self.sessions.entries().first().map(|entry| entry.id()) {
-            if let Some(session) = self.sessions.close(id) {
+        while let Some(tab) = self.tabs.entries().first().map(|entry| entry.id()) {
+            for session in self.take_tab_sessions(tab) {
                 session.close();
             }
         }
@@ -137,32 +182,53 @@ impl Render for Trestle {
             cell_width,
             LINE_HEIGHT,
         );
-        if grid != self.size {
-            if let Some(session) = self.sessions.selected_value_mut() {
-                session.resize(
-                    grid.0,
-                    grid.1,
-                    cell_width.round() as u16,
-                    LINE_HEIGHT.round() as u16,
-                );
+        let panes = self
+            .selected_tab()
+            .map(|tree| tree.layout(grid.0, grid.1))
+            .unwrap_or_default();
+        for (id, rect) in &panes {
+            let pane_size = (rect.columns, rect.rows);
+            if self.pane_sizes.get(id) != Some(&pane_size) {
+                if let Some(session) = self.sessions.get_mut(*id) {
+                    session.resize(
+                        rect.columns,
+                        rect.rows,
+                        cell_width.round() as u16,
+                        LINE_HEIGHT.round() as u16,
+                    );
+                }
+                self.pane_sizes.insert(*id, pane_size);
             }
-            self.size = grid;
         }
-        let screen = self.selected().map(Session::rows).unwrap_or_default();
-        let rows = screen.into_iter().map(|row| {
+        let pane_views = panes.iter().map(|(id, rect)| {
+            let screen = self
+                .sessions
+                .get(*id)
+                .map(Session::rows)
+                .unwrap_or_default();
+            let rows = screen.into_iter().map(|row| {
+                div()
+                    .flex()
+                    .whitespace_nowrap()
+                    .children(runs(row).into_iter().map(|run| {
+                        div()
+                            .text_color(rgb(colour_value(run.fg)))
+                            .bg(rgb(colour_value(run.bg)))
+                            .child(run.text)
+                    }))
+            });
             div()
-                .flex()
-                .whitespace_nowrap()
-                .children(runs(row).into_iter().map(|run| {
-                    div()
-                        .text_color(rgb(colour_value(run.fg)))
-                        .bg(rgb(colour_value(run.bg)))
-                        .child(run.text)
-                }))
+                .absolute()
+                .left(px(rect.column as f32 * cell_width))
+                .top(px(rect.row as f32 * LINE_HEIGHT))
+                .w(px(rect.columns as f32 * cell_width))
+                .h(px(rect.rows as f32 * LINE_HEIGHT))
+                .overflow_hidden()
+                .children(rows)
         });
-        let selected_id = self.sessions.selected().map(|entry| entry.id());
+        let selected_tab = self.tabs.selected().map(|entry| entry.id());
         let sidebar = self
-            .sessions
+            .tabs
             .entries()
             .iter()
             .enumerate()
@@ -171,11 +237,13 @@ impl Render for Trestle {
                     .px_2()
                     .py_1()
                     .text_color(rgb(0xdddddd))
-                    .when(selected_id == Some(entry.id()), |row| row.bg(rgb(0x3a3a3a)))
+                    .when(selected_tab == Some(entry.id()), |row| {
+                        row.bg(rgb(0x3a3a3a))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
-                            this.select(index);
+                            this.select_tab(index);
                             cx.notify();
                         }),
                     )
@@ -233,9 +301,9 @@ impl Render for Trestle {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
-                let closed = this.close_selected();
-                if this.is_empty() {
-                    if let Some(session) = closed {
+                let closed = this.close_selected_tab();
+                if this.tabs.entries().is_empty() {
+                    for session in closed {
                         session.close();
                     }
                     cx.quit();
@@ -244,11 +312,11 @@ impl Render for Trestle {
                 }
             }))
             .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
-                this.select(action.index);
+                this.select_tab(action.index);
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                let Some(session) = this.selected() else {
+                let Some(session) = this.focused_session() else {
                     return;
                 };
                 if let Some(bytes) = key_from_keystroke(&event.keystroke)
@@ -267,7 +335,7 @@ impl Render for Trestle {
                 let whole = this.scroll_remainder.trunc();
                 this.scroll_remainder -= whole;
                 if whole != 0.0 {
-                    if let Some(session) = this.selected() {
+                    if let Some(session) = this.focused_session() {
                         session.scroll(whole as i32);
                     }
                     cx.notify();
@@ -287,7 +355,7 @@ impl Render for Trestle {
                     .flex_1()
                     .min_h_0()
                     .when(self.sidebar_visible, |body| body.child(sidebar_panel))
-                    .child(div().flex().flex_col().flex_1().h_full().children(rows)),
+                    .child(div().relative().flex_1().h_full().children(pane_views)),
             )
     }
 }
@@ -331,13 +399,17 @@ fn main() {
                                 .timer(Duration::from_millis(16))
                                 .await;
                             let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                let output =
-                                    this.selected().is_some_and(|session| session.take_output());
-                                let removed = remove_exited(&mut this.sessions);
-                                if removed {
-                                    this.reset_view();
-                                }
-                                if this.is_empty() {
+                                let tab_sessions = this
+                                    .selected_tab()
+                                    .map(PaneTree::leaves)
+                                    .unwrap_or_default();
+                                let output = tab_sessions.into_iter().fold(false, |output, id| {
+                                    this.sessions.get(id).is_some_and(Session::take_output) | output
+                                });
+                                let exited = remove_exited(&mut this.sessions);
+                                let removed = !exited.is_empty();
+                                this.forget_exited_panes(exited);
+                                if this.tabs.entries().is_empty() {
                                     cx.quit();
                                 } else if output || removed {
                                     cx.notify();
@@ -350,12 +422,16 @@ fn main() {
                     })
                     .detach();
                     let session = Session::spawn_default_shell().expect("start a terminal session");
+                    let name = session.name().to_owned();
                     let mut sessions = SessionList::new();
-                    sessions.add(session.name().to_owned(), session);
+                    let id = sessions.add(name.clone(), session);
+                    let mut tabs = SessionList::new();
+                    tabs.add(name, PaneTree::new(id));
                     Trestle {
                         sessions,
+                        tabs,
+                        pane_sizes: HashMap::new(),
                         focus_handle: cx.focus_handle(),
-                        size: (0, 0),
                         scroll_remainder: 0.0,
                         sidebar_visible: true,
                     }
