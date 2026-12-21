@@ -147,11 +147,24 @@ impl Trestle {
         }
     }
 
-    fn close_selected_tab(&mut self) -> Vec<Session> {
-        let Some(tab) = self.tabs.selected().map(|entry| entry.id()) else {
+    fn close_focused_pane(&mut self) -> Vec<Session> {
+        let Some(tree) = self.selected_tab() else {
             return Vec::new();
         };
-        let closed = self.take_tab_sessions(tab);
+        let focused = tree.focused();
+        let only_pane = tree.leaves().len() == 1;
+        let closed = if only_pane {
+            let Some(tab) = self.tabs.selected().map(|entry| entry.id()) else {
+                return Vec::new();
+            };
+            self.take_tab_sessions(tab)
+        } else {
+            if let Some(tree) = self.tabs.selected_value_mut() {
+                tree.close(focused);
+            }
+            self.pane_sizes.remove(&focused);
+            self.sessions.close(focused).into_iter().collect()
+        };
         self.reset_view();
         closed
     }
@@ -355,7 +368,7 @@ impl Render for Trestle {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
-                let closed = this.close_selected_tab();
+                let closed = this.close_focused_pane();
                 if this.tabs.entries().is_empty() {
                     for session in closed {
                         session.close();
