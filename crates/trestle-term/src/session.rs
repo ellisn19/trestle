@@ -99,7 +99,7 @@ fn visible_line(term: &Term<Events>, line: usize) -> Line {
 }
 
 fn cursor_row(line: i32, display_offset: usize, screen_lines: usize) -> Option<usize> {
-    let row = line.checked_add(i32::try_from(display_offset).ok()?)?;
+    let row = i64::from(line) + display_offset as i64;
     usize::try_from(row).ok().filter(|row| *row < screen_lines)
 }
 
