@@ -359,6 +359,36 @@ fn removing_exited_sessions_keeps_the_running_ones() {
     assert!(remove_exited(&mut sessions).is_empty());
 }
 
+#[test]
+fn cursor_sits_after_the_text_written() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, "printf abc; sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    wait_for_marker(&session, "abc");
+    assert_eq!(session.cursor(), Some((0, 3)));
+}
+
+#[test]
+fn cursor_is_not_reported_when_the_program_hides_it() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, "printf '\\033[?25labc'; sleep 30"),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+
+    wait_for_marker(&session, "abc");
+    assert_eq!(session.cursor(), None);
+}
+
 fn wait_until_gone(pid: &str, timeout: Duration) {
     let deadline = Instant::now() + timeout;
     loop {

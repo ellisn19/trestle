@@ -271,6 +271,24 @@ impl Render for Trestle {
                 .get(session_id)
                 .map(Session::rows)
                 .unwrap_or_default();
+            let cursor_cell = if focused {
+                self.sessions.get(session_id).and_then(|session| {
+                    session.cursor().map(|(row, column)| {
+                        let (character, fg, bg) = session.cell(row, column);
+                        div()
+                            .absolute()
+                            .left(px(column as f32 * cell_width))
+                            .top(px(row as f32 * LINE_HEIGHT))
+                            .w(px(cell_width))
+                            .h(px(LINE_HEIGHT))
+                            .bg(rgb(colour_value(fg)))
+                            .text_color(rgb(colour_value(bg)))
+                            .child(character.to_string())
+                    })
+                })
+            } else {
+                None
+            };
             let rows = screen.into_iter().map(|row| {
                 div()
                     .flex()
@@ -299,6 +317,7 @@ impl Render for Trestle {
                     }),
                 )
                 .children(rows)
+                .children(cursor_cell)
         });
         let selected_tab = self.tabs.selected().map(|entry| entry.id());
         let sidebar = self

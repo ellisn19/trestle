@@ -126,6 +126,16 @@ Run by hand after changes to the pane layout, split, or focus code. Activate the
 
 **Not tested yet:** step 6 (click to focus), Cmd+Option+Right and Cmd+Option+Down, closing the first of two panes with Cmd+W, a pane's shell exiting with `exit`, and resizing the window with several panes open.
 
+## Cursor check (issue #17)
+
+Run by hand after changes to the cursor or pane drawing code. Activate the app before each keystroke, and record the result below with the date and commit.
+
+1. Start the app and type `abc`. Expect a block cursor right after `c` in the focused pane.
+2. Type `printf '\033[?25l'` and Enter. Expect no block cursor at the prompt. Type `printf '\033[?25h'` and Enter. Expect the block to return.
+3. Split with Cmd+D. Expect the block only in the focused pane, not in the other.
+
+**Result (2026-12-20, commit 70daacc):** steps 1 and 2 passed. Keystrokes were sent through System Events and checked with screen captures. Step 3 has not been checked yet.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
