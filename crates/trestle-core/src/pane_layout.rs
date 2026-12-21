@@ -14,6 +14,14 @@ pub enum Direction {
     Down,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub column: usize,
+    pub row: usize,
+    pub columns: usize,
+    pub rows: usize,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum Node {
     Pane(SessionId),
@@ -31,6 +39,56 @@ pub struct PaneTree {
 }
 
 impl Node {
+    fn layout(&self, area: Rect, panes: &mut Vec<(SessionId, Rect)>) {
+        match self {
+            Node::Pane(session) => panes.push((*session, area)),
+            Node::Split {
+                split: Split::Vertical,
+                first,
+                second,
+            } => {
+                let first_columns = area.columns / 2;
+                first.layout(
+                    Rect {
+                        columns: first_columns,
+                        ..area
+                    },
+                    panes,
+                );
+                second.layout(
+                    Rect {
+                        column: area.column + first_columns,
+                        columns: area.columns - first_columns,
+                        ..area
+                    },
+                    panes,
+                );
+            }
+            Node::Split {
+                split: Split::Horizontal,
+                first,
+                second,
+            } => {
+                let first_rows = area.rows / 2;
+                first.layout(
+                    Rect {
+                        rows: first_rows,
+                        ..area
+                    },
+                    panes,
+                );
+                second.layout(
+                    Rect {
+                        row: area.row + first_rows,
+                        rows: area.rows - first_rows,
+                        ..area
+                    },
+                    panes,
+                );
+            }
+        }
+    }
+
     fn first_leaf(&self) -> SessionId {
         match self {
             Node::Pane(session) => *session,
@@ -122,6 +180,20 @@ impl PaneTree {
         }
         Some(heir)
     }
+
+    pub fn layout(&self, columns: usize, rows: usize) -> Vec<(SessionId, Rect)> {
+        let mut panes = Vec::new();
+        self.root.layout(
+            Rect {
+                column: 0,
+                row: 0,
+                columns,
+                rows,
+            },
+            &mut panes,
+        );
+        panes
+    }
 }
 
 #[cfg(test)]
@@ -198,5 +270,73 @@ mod tests {
         assert_eq!(tree.close(id(9)), None);
         assert_eq!(tree.leaves(), vec![id(1), id(2)]);
         assert_eq!(tree.focused(), id(2));
+    }
+
+    fn rect(column: usize, row: usize, columns: usize, rows: usize) -> Rect {
+        Rect {
+            column,
+            row,
+            columns,
+            rows,
+        }
+    }
+
+    #[test]
+    fn a_single_pane_fills_the_grid() {
+        let tree = PaneTree::new(id(1));
+        assert_eq!(tree.layout(80, 24), vec![(id(1), rect(0, 0, 80, 24))]);
+    }
+
+    #[test]
+    fn a_vertical_split_puts_the_panes_side_by_side() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert_eq!(
+            tree.layout(80, 24),
+            vec![(id(1), rect(0, 0, 40, 24)), (id(2), rect(40, 0, 40, 24))]
+        );
+    }
+
+    #[test]
+    fn a_horizontal_split_stacks_the_panes() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Horizontal, id(2));
+        assert_eq!(
+            tree.layout(80, 24),
+            vec![(id(1), rect(0, 0, 80, 12)), (id(2), rect(0, 12, 80, 12))]
+        );
+    }
+
+    #[test]
+    fn panes_share_an_odd_grid_without_gaps() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        assert_eq!(
+            tree.layout(81, 24),
+            vec![(id(1), rect(0, 0, 40, 24)), (id(2), rect(40, 0, 41, 24))]
+        );
+    }
+
+    #[test]
+    fn closing_a_pane_gives_the_rest_the_whole_grid() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.close(id(2));
+        assert_eq!(tree.layout(80, 24), vec![(id(1), rect(0, 0, 80, 24))]);
+    }
+
+    #[test]
+    fn a_split_inside_a_pane_only_divides_that_pane() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Vertical, id(2));
+        tree.split(Split::Horizontal, id(3));
+        assert_eq!(
+            tree.layout(80, 24),
+            vec![
+                (id(1), rect(0, 0, 40, 24)),
+                (id(2), rect(40, 0, 40, 12)),
+                (id(3), rect(40, 12, 40, 12)),
+            ]
+        );
     }
 }
