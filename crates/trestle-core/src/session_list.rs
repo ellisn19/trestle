@@ -67,6 +67,20 @@ impl<T> SessionList<T> {
         }
     }
 
+    pub fn get(&self, id: SessionId) -> Option<&T> {
+        self.entries
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| &entry.value)
+    }
+
+    pub fn get_mut(&mut self, id: SessionId) -> Option<&mut T> {
+        self.entries
+            .iter_mut()
+            .find(|entry| entry.id == id)
+            .map(|entry| &mut entry.value)
+    }
+
     pub fn close(&mut self, id: SessionId) -> Option<T> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         let removed = self.entries.remove(index);
@@ -175,5 +189,33 @@ mod tests {
         let mut list = three();
         assert_eq!(list.close(SessionId::new(999)), None);
         assert_eq!(list.entries().len(), 3);
+    }
+
+    #[test]
+    fn get_returns_the_value_with_that_id() {
+        let mut list = SessionList::new();
+        let first = list.add("first".to_owned(), 1);
+        let second = list.add("second".to_owned(), 2);
+        assert_eq!(list.get(first), Some(&1));
+        assert_eq!(list.get(second), Some(&2));
+    }
+
+    #[test]
+    fn get_mut_changes_the_value_with_that_id() {
+        let mut list = SessionList::new();
+        let id = list.add("only".to_owned(), 1);
+        if let Some(value) = list.get_mut(id) {
+            *value = 5;
+        }
+        assert_eq!(list.get(id), Some(&5));
+    }
+
+    #[test]
+    fn get_of_a_closed_id_is_none() {
+        let mut list = SessionList::new();
+        let id = list.add("only".to_owned(), 1);
+        list.close(id);
+        assert_eq!(list.get(id), None);
+        assert!(list.get_mut(id).is_none());
     }
 }

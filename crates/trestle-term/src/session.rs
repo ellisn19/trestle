@@ -255,7 +255,7 @@ impl Session {
     }
 }
 
-pub fn remove_exited(sessions: &mut SessionList<Session>) -> bool {
+pub fn remove_exited(sessions: &mut SessionList<Session>) -> Vec<SessionId> {
     let exited: Vec<SessionId> = sessions
         .entries()
         .iter()
@@ -265,7 +265,7 @@ pub fn remove_exited(sessions: &mut SessionList<Session>) -> bool {
     for id in &exited {
         sessions.close(*id);
     }
-    !exited.is_empty()
+    exited
 }
 
 impl Drop for Session {

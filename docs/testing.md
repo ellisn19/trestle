@@ -111,6 +111,21 @@ Run by hand after changes to the sidebar, session list, or shortcut code. Record
 
 **Result (2026-12-20, commit a79f748):** the teardown checks passed. Each run started an interactive shell that ignores SIGHUP, with a background and a foreground `sleep` job. Closing the session with Cmd+W, or with the window's close button, ended the app, the shell, and both jobs. Cmd+Q does nothing, because the app has no Cmd+Q binding. That gap is tracked in #6.
 
+## Split panes check (issue #3)
+
+Run by hand after changes to the pane layout, split, or focus code. Activate the app before each keystroke, and record the result below with the date and commit.
+
+1. Start the app. Press Cmd+D. Expect two side-by-side panes, the new one focused and outlined.
+2. Type `echo RIGHT` and Enter. Press Cmd+Option+Left, type `echo LEFT` and Enter. Expect each output in its own pane, and the left pane outlined.
+3. Press Cmd+Shift+D in the focused pane. Expect the panes stacked, the new one focused.
+4. Type `echo BOTTOM` and Enter. Press Cmd+Option+Up, type `echo TOP` and Enter. Expect `TOP` in the upper pane and `BOTTOM` in the lower.
+5. Press Cmd+W with the focused pane being the new one. Expect one shell left, and the app still running. Press Cmd+W again. Expect the app to quit.
+6. Click a pane. Expect it to take focus and be outlined. This step is by hand; osascript clicks do not reach the app.
+
+**Result (2026-12-20, commit 197d6a8):** steps 1–5 passed. Keystrokes were sent through System Events and checked with screen captures and shell counts (`pgrep -P`). Shells went 2 → 1 → 0 and the app went up → down. In one early run the Cmd+D keystroke was not received and no split was made. A later run with the app activated first passed, and the cause of the first miss was not found.
+
+**Not tested yet:** step 6 (click to focus), Cmd+Option+Right and Cmd+Option+Down, closing the first of two panes with Cmd+W, a pane's shell exiting with `exit`, and resizing the window with several panes open.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
