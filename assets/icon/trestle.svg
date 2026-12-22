@@ -1,10 +1,32 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <rect width="1024" height="1024" fill="#1E2A47"/>
-  <g fill="none" stroke="#F5F7FA" stroke-width="60" stroke-linecap="round">
-    <line x1="240" y1="288" x2="784" y2="288"/>
-    <line x1="320" y1="288" x2="236" y2="736"/>
-    <line x1="704" y1="288" x2="788" y2="736"/>
-    <line x1="307" y1="356" x2="784" y2="716"/>
-    <line x1="717" y1="356" x2="240" y2="716"/>
+  <defs>
+    <linearGradient id="background" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2A3A5C"/>
+      <stop offset="0.5" stop-color="#1E2A47"/>
+      <stop offset="1" stop-color="#15203A"/>
+    </linearGradient>
+    <filter id="relief" filterUnits="userSpaceOnUse" x="0" y="0" width="1024" height="1024" color-interpolation-filters="sRGB">
+      <feOffset in="SourceAlpha" dy="14" result="shadowOffset"/>
+      <feGaussianBlur in="shadowOffset" stdDeviation="2" result="shadowBlur"/>
+      <feFlood flood-color="#070E20" flood-opacity="0.9"/>
+      <feComposite in2="shadowBlur" operator="in" result="shadow"/>
+      <feOffset in="SourceAlpha" dy="6" result="lowerOffset"/>
+      <feComposite in="SourceAlpha" in2="lowerOffset" operator="out" result="topEdge"/>
+      <feFlood flood-color="#FFFFFF" flood-opacity="1"/>
+      <feComposite in2="topEdge" operator="in" result="highlight"/>
+      <feMerge>
+        <feMergeNode in="shadow"/>
+        <feMergeNode in="SourceGraphic"/>
+        <feMergeNode in="highlight"/>
+      </feMerge>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#background)"/>
+  <g fill="none" stroke="#F5F7FA" stroke-width="72" stroke-linecap="round" filter="url(#relief)">
+    <line x1="190" y1="282" x2="834" y2="282"/>
+    <line x1="300" y1="282" x2="241" y2="742"/>
+    <line x1="724" y1="282" x2="783" y2="742"/>
+    <line x1="290" y1="360" x2="776" y2="690"/>
+    <line x1="734" y1="360" x2="248" y2="690"/>
   </g>
 </svg>
