@@ -6,7 +6,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Color, NamedColor, Session, SessionConfig, SessionList, Shell, remove_exited};
+use trestle_term::{
+    Color, NamedColor, Session, SessionConfig, SessionList, Shell, Status, remove_exited,
+};
 
 struct TestHome(PathBuf);
 
@@ -484,4 +486,97 @@ fn wait_for_flag(session: &Session) {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn spawn_script(home: &TestHome, script: &str) -> Session {
+    Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(home, script),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session")
+}
+
+fn refreshed_status(session: &mut Session) -> Status {
+    let output = session.take_output();
+    session.refresh_status(output);
+    session.status()
+}
+
+fn wait_for_status(session: &mut Session, expected: Status, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while refreshed_status(session) != expected {
+        assert!(
+            Instant::now() < deadline,
+            "status {expected:?} not seen within {timeout:?}; screen: {:?}",
+            session.screen_lines()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_stays_running(session: &mut Session, period: Duration) {
+    let deadline = Instant::now() + period;
+    while Instant::now() < deadline {
+        assert_eq!(refreshed_status(session), Status::Running);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_session_blocked_on_a_prompt_is_waiting_for_input() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "printf 'TRESTLE_ASK? '; read go");
+
+    wait_for_status(
+        &mut session,
+        Status::WaitingForInput,
+        Duration::from_secs(5),
+    );
+}
+
+#[test]
+fn a_session_reading_raw_or_hidden_input_is_waiting_without_prompt_text() {
+    for mode in ["-icanon", "-echo"] {
+        let home = TestHome::new();
+        let mut session = spawn_script(&home, &format!("stty {mode}; echo TRESTLE_MODE; read go"));
+
+        wait_for_status(
+            &mut session,
+            Status::WaitingForInput,
+            Duration::from_secs(5),
+        );
+    }
+}
+
+#[test]
+fn a_session_printing_output_is_running() {
+    let home = TestHome::new();
+    let mut session = spawn_script(
+        &home,
+        "printf TRESTLE_PRINTING; while :; do printf .; sleep 0.1; done",
+    );
+
+    wait_for_marker(&session, "TRESTLE_PRINTING");
+    assert_stays_running(&mut session, Duration::from_millis(2500));
+}
+
+#[test]
+fn a_silent_command_that_shows_no_prompt_is_running() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "echo TRESTLE_WORKING; sleep 30");
+
+    wait_for_marker(&session, "TRESTLE_WORKING");
+    assert_stays_running(&mut session, Duration::from_millis(2500));
+}
+
+#[test]
+fn a_session_is_finished_within_a_second_of_its_process_exiting() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "printf 'TRESTLE_LEAVE? '; read go; exit 0");
+
+    wait_for_marker(&session, "TRESTLE_LEAVE?");
+    session.send_input(b"go\n");
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(1));
 }

@@ -7,4 +7,5 @@ publish.workspace = true
 [dependencies]
 alacritty_terminal = "0.26.0"
 libc = "0.2"
+rustix = { version = "1.1", features = ["termios"] }
 trestle-core = { path = "../trestle-core" }

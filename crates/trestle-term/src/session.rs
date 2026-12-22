@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use trestle_core::{SessionId, SessionList, default_name};
+use rustix::termios::{LocalModes, tcgetattr};
+use trestle_core::{Observation, SessionId, SessionList, Status, StatusTracker, default_name};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -109,6 +111,8 @@ pub struct Session {
     notifier: Notifier,
     events: Events,
     pid: libc::pid_t,
+    master: File,
+    status: StatusTracker,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
 }
 
@@ -127,6 +131,7 @@ impl Session {
             0,
         )?;
         let pid = pty.child().id() as libc::pid_t;
+        let master = pty.file().try_clone()?;
         let events = Events::default();
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
@@ -153,6 +158,8 @@ impl Session {
             notifier,
             events,
             pid,
+            master,
+            status: StatusTracker::new(Instant::now()),
             reader: Some(reader),
         })
     }
@@ -192,6 +199,29 @@ impl Session {
 
     pub fn has_exited(&self) -> bool {
         self.events.exited.load(Ordering::Acquire)
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.status()
+    }
+
+    pub fn refresh_status(&mut self, output: bool) -> bool {
+        let observation = Observation {
+            exited: self.has_exited(),
+            output,
+            at_prompt: self.at_prompt(),
+        };
+        self.status.update(Instant::now(), observation)
+    }
+
+    fn at_prompt(&self) -> bool {
+        let after_text = self.term.lock().grid().cursor.point.column.0 > 0;
+        after_text
+            || tcgetattr(&self.master).is_ok_and(|terminal| {
+                !terminal
+                    .local_modes
+                    .contains(LocalModes::ICANON | LocalModes::ECHO)
+            })
     }
 
     pub fn application_cursor(&self) -> bool {
