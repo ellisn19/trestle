@@ -23,8 +23,19 @@ const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
+const TAB_BAR_HEIGHT: f32 = 28.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
+
+fn terminal_cell_width(cx: &App) -> f32 {
+    let text_system = cx.text_system();
+    let font_id = text_system.resolve_font(&font("Menlo"));
+    f32::from(
+        text_system
+            .ch_advance(font_id, px(FONT_SIZE))
+            .expect("measure the terminal font"),
+    )
+}
 
 fn status_marker(status: Status) -> (&'static str, u32) {
     match status {
@@ -88,6 +99,7 @@ actions!(
         CloseSession,
         SplitVertical,
         SplitHorizontal,
+        ToggleTabLayout,
         Quit
     ]
 );
@@ -115,6 +127,7 @@ struct Trestle {
     focus_handle: FocusHandle,
     scroll_remainder: f32,
     sidebar_visible: bool,
+    horizontal_tabs: bool,
 }
 
 impl Trestle {
@@ -179,6 +192,7 @@ impl Trestle {
             focus_handle,
             scroll_remainder: 0.0,
             sidebar_visible: true,
+            horizontal_tabs: false,
         }
     }
 
@@ -191,8 +205,17 @@ impl Trestle {
         self.sessions.get(id)
     }
 
+    fn sidebar_shown(&self) -> bool {
+        self.sidebar_visible && !self.horizontal_tabs
+    }
+
     fn toggle_sidebar(&mut self) {
         self.sidebar_visible = !self.sidebar_visible;
+        self.reset_view();
+    }
+
+    fn toggle_tab_layout(&mut self) {
+        self.horizontal_tabs = !self.horizontal_tabs;
         self.reset_view();
     }
 
@@ -403,22 +426,21 @@ impl Trestle {
 
 impl Render for Trestle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let text_system = cx.text_system().clone();
-        let font_id = text_system.resolve_font(&font("Menlo"));
-        let cell_width = f32::from(
-            text_system
-                .ch_advance(font_id, px(FONT_SIZE))
-                .expect("measure the terminal font"),
-        );
+        let cell_width = terminal_cell_width(cx);
         let viewport = window.viewport_size();
-        let sidebar_width = if self.sidebar_visible {
+        let sidebar_width = if self.sidebar_shown() {
             SIDEBAR_WIDTH
+        } else {
+            0.0
+        };
+        let tab_bar_height = if self.horizontal_tabs {
+            TAB_BAR_HEIGHT
         } else {
             0.0
         };
         let grid = grid_size(
             f32::from(viewport.width) - sidebar_width,
-            f32::from(viewport.height) - TOOLBAR_HEIGHT,
+            f32::from(viewport.height) - TOOLBAR_HEIGHT - tab_bar_height,
             cell_width,
             LINE_HEIGHT,
         );
@@ -542,6 +564,7 @@ impl Render for Trestle {
             .bg(rgb(0x181818))
             .children(sidebar);
         let toggle = div()
+            .debug_selector(|| "sidebar-toggle".into())
             .flex()
             .items_center()
             .justify_center()
@@ -578,7 +601,8 @@ impl Render for Trestle {
             .pr_2()
             .bg(rgb(0x181818))
             .window_control_area(WindowControlArea::Drag)
-            .child(toggle);
+            .when(!self.horizontal_tabs, |bar| bar.child(toggle));
+        let tab_bar = div().h(px(TAB_BAR_HEIGHT)).w_full().bg(rgb(0x181818));
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewSession, _window, cx| {
@@ -592,6 +616,10 @@ impl Render for Trestle {
             }))
             .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
                 this.select_tab(action.index);
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTabLayout, _window, cx| {
+                this.toggle_tab_layout();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SplitVertical, _window, cx| {
@@ -640,12 +668,13 @@ impl Render for Trestle {
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .child(toolbar)
+            .when(self.horizontal_tabs, |root| root.child(tab_bar))
             .child(
                 div()
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar_visible, |body| body.child(sidebar_panel))
+                    .when(self.sidebar_shown(), |body| body.child(sidebar_panel))
                     .child(div().relative().flex_1().h_full().children(pane_views)),
             )
     }
@@ -658,6 +687,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseSession, None),
         KeyBinding::new("cmd-d", SplitVertical, None),
         KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
+        KeyBinding::new("cmd-b", ToggleTabLayout, None),
         KeyBinding::new(
             "cmd-alt-left",
             FocusPane {
@@ -1024,6 +1054,79 @@ mod tests {
 
         click(cx, TRAFFIC_LIGHT_INSET + 12.0, TOOLBAR_HEIGHT / 2.0);
         assert_eq!(view.read_with(cx, |this, _| this.grid.0), columns);
+    }
+
+    fn click_element(cx: &mut VisualTestContext, name: &'static str) {
+        let bounds = cx.debug_bounds(name).expect("element is on screen");
+        cx.simulate_click(bounds.center(), Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn switching_tab_layout_gives_the_terminal_the_full_width_less_the_bar(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t");
+        let tabs = view.read_with(cx, |this, _| {
+            (this.tabs.entries().len(), selected_index(this))
+        });
+        let vertical = view.read_with(cx, |this, _| this.grid);
+
+        cx.simulate_keystrokes("cmd-b");
+
+        let cell = cx.update(|_, app| terminal_cell_width(app));
+        let horizontal = view.read_with(cx, |this, _| this.grid);
+        assert_eq!(
+            horizontal,
+            grid_size(
+                800.0,
+                600.0 - TOOLBAR_HEIGHT - TAB_BAR_HEIGHT,
+                cell,
+                LINE_HEIGHT
+            )
+        );
+        assert!(horizontal.0 > vertical.0);
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                this.tabs.entries().len(),
+                selected_index(this)
+            )),
+            tabs
+        );
+        let pane = view
+            .read_with(cx, |this, _| focused(this))
+            .expect("focused pane");
+        assert_eq!(
+            view.read_with(cx, |this, _| this.pane_sizes[&pane]),
+            horizontal
+        );
+
+        cx.simulate_keystrokes("cmd-b");
+        assert_eq!(view.read_with(cx, |this, _| this.grid), vertical);
+    }
+
+    #[gpui::test]
+    fn the_sidebar_button_is_hidden_in_the_horizontal_layout(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        assert!(cx.debug_bounds("sidebar-toggle").is_some());
+
+        cx.simulate_keystrokes("cmd-b");
+
+        assert!(cx.debug_bounds("sidebar-toggle").is_none());
+    }
+
+    #[gpui::test]
+    fn a_hidden_sidebar_stays_hidden_after_switching_layouts_and_back(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let shown = view.read_with(cx, |this, _| this.grid);
+        click_element(cx, "sidebar-toggle");
+        let hidden = view.read_with(cx, |this, _| this.grid);
+        assert!(hidden.0 > shown.0);
+
+        cx.simulate_keystrokes("cmd-b cmd-b");
+
+        assert!(cx.debug_bounds("sidebar-toggle").is_some());
+        assert_eq!(view.read_with(cx, |this, _| this.grid), hidden);
     }
 
     #[gpui::test]
