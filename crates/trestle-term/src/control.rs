@@ -23,6 +23,7 @@ const NO_REPLY: &str = "Trestle did not answer in time";
 
 #[derive(Debug)]
 pub enum ControlError {
+    RelativePath(PathBuf),
     PathTooLong(PathBuf),
     UnsafeDirectory(PathBuf),
     NotASocket(PathBuf),
@@ -33,6 +34,9 @@ pub enum ControlError {
 impl fmt::Display for ControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ControlError::RelativePath(path) => {
+                write!(f, "control socket path {} is not absolute", path.display())
+            }
             ControlError::PathTooLong(path) => write!(
                 f,
                 "control socket path {} is longer than {MAX_SOCKET_PATH_LEN} bytes",
@@ -130,10 +134,9 @@ impl ControlServer {
         if socket.as_os_str().as_bytes().len() > MAX_SOCKET_PATH_LEN {
             return Err(ControlError::PathTooLong(socket.to_path_buf()));
         }
-        let directory = socket
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or(Path::new("."));
+        let Some(directory) = socket.parent().filter(|_| socket.is_absolute()) else {
+            return Err(ControlError::RelativePath(socket.to_path_buf()));
+        };
         create_private_directory(directory)?;
         let lock = acquire_lock(&directory.join(LOCK_FILE_NAME))?;
         remove_stale_socket(socket)?;
@@ -213,7 +216,8 @@ fn accept_until_stopped(listener: &UnixListener, stop: &AtomicBool, requests: &S
     while !stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {
-                let _ = serve(stream, requests);
+                let requests = requests.clone();
+                let _ = thread::Builder::new().spawn(move || serve(stream, &requests));
             }
             Err(_) => thread::sleep(POLL_INTERVAL),
         }

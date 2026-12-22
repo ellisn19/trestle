@@ -267,3 +267,30 @@ fn a_request_the_caller_gave_up_on_cannot_be_claimed() {
     assert!(!pending.claim());
     drop(server);
 }
+
+#[test]
+fn silent_clients_do_not_delay_another_request() {
+    let dir = TestDir::new("silent-many");
+    let (_server, requests) = start(&dir);
+    let _silent: Vec<UnixStream> = (0..6)
+        .map(|_| UnixStream::connect(dir.socket()).expect("connect to control socket"))
+        .collect();
+    let socket = dir.socket();
+    let client = thread::spawn(move || exchange(&socket, &Request::List));
+
+    let pending = requests
+        .recv_timeout(Duration::from_secs(1))
+        .expect("the app receives the request while other clients are silent");
+    pending.reply(Reply::Done);
+
+    assert_eq!(client.join().expect("client thread"), Reply::Done);
+}
+
+#[test]
+fn a_relative_socket_path_is_refused() {
+    let error = ControlServer::start(Path::new("target/trestle-relative/trestle.sock"))
+        .err()
+        .expect("a relative path is refused");
+
+    assert!(error.to_string().contains("absolute"), "{error}");
+}
