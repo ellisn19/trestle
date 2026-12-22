@@ -4,8 +4,9 @@ use std::time::Duration;
 
 use gpui::{
     Action, App, Bounds, Context, FocusHandle, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, TitlebarOptions, Window,
-    WindowBounds, WindowControlArea, WindowOptions, actions, div, font, prelude::*, px, rgb, size,
+    Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, TitlebarOptions,
+    Window, WindowBounds, WindowControlArea, WindowOptions, actions, div, font, prelude::*, px,
+    rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -63,7 +64,13 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
 
 actions!(
     trestle,
-    [NewSession, CloseSession, SplitVertical, SplitHorizontal]
+    [
+        NewSession,
+        CloseSession,
+        SplitVertical,
+        SplitHorizontal,
+        Quit
+    ]
 );
 
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -539,6 +546,7 @@ impl Render for Trestle {
 
 fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-t", NewSession, None),
         KeyBinding::new("cmd-w", CloseSession, None),
         KeyBinding::new("cmd-d", SplitVertical, None),
@@ -582,6 +590,11 @@ fn bind_keys(cx: &mut App) {
     );
 }
 
+fn set_up_menu(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus([Menu::new("Trestle").items([MenuItem::action("Quit Trestle", Quit)])]);
+}
+
 fn main() {
     application().run(|cx: &mut App| {
         cx.on_window_closed(|cx, _| {
@@ -591,6 +604,7 @@ fn main() {
         })
         .detach();
         bind_keys(cx);
+        set_up_menu(cx);
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
@@ -612,7 +626,9 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, point};
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::thread;
     use std::time::Instant;
     use trestle_term::{SessionConfig, Shell};
@@ -891,6 +907,36 @@ mod tests {
         assert!(view.read_with(cx, |this, _| {
             this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
         }));
+    }
+
+    #[gpui::test]
+    fn the_app_menu_offers_quit(cx: &mut TestAppContext) {
+        cx.update(set_up_menu);
+
+        let menus = cx.update(|cx| cx.get_menus()).unwrap_or_default();
+        let [menu] = &menus[..] else {
+            panic!("expected one menu, found {}", menus.len());
+        };
+        assert_eq!(menu.name, "Trestle");
+        let [OwnedMenuItem::Action { name, action, .. }] = &menu.items[..] else {
+            panic!("expected one action in the menu");
+        };
+        assert_eq!(name, "Quit Trestle");
+        assert!(action.partial_eq(&Quit));
+    }
+
+    #[gpui::test]
+    fn cmd_q_asks_the_app_to_quit(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        let requests = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let requests = requests.clone();
+            cx.on_action(move |_: &Quit, _| requests.set(requests.get() + 1));
+        });
+
+        cx.simulate_keystrokes("cmd-q");
+
+        assert_eq!(requests.get(), 1);
     }
 
     #[gpui::test]
