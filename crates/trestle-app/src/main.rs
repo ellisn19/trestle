@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, colour_value, grid_size,
-    key_bytes, runs,
+    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, Status, colour_value,
+    grid_size, key_bytes, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -17,6 +17,14 @@ const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
+
+fn status_marker(status: Status) -> (&'static str, u32) {
+    match status {
+        Status::Running => ("●", 0x4caf50),
+        Status::WaitingForInput => ("◆", 0xffb300),
+        Status::Finished => ("○", 0x9e9e9e),
+    }
+}
 
 fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     let modifiers = keystroke.modifiers;
@@ -324,7 +332,19 @@ impl Render for Trestle {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
+                let markers = entry
+                    .value()
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|id| self.sessions.get(id))
+                    .map(|session| {
+                        let (symbol, colour) = status_marker(session.status());
+                        div().text_color(rgb(colour)).child(symbol)
+                    });
                 div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
                     .px_2()
                     .py_1()
                     .text_color(rgb(0xdddddd))
@@ -338,7 +358,8 @@ impl Render for Trestle {
                             cx.notify();
                         }),
                     )
-                    .child(entry.name().to_owned())
+                    .child(div().truncate().child(entry.name().to_owned()))
+                    .child(div().flex().flex_shrink_0().gap_1().children(markers))
             });
         let sidebar_panel = div()
             .flex()
