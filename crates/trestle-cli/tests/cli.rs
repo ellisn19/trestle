@@ -292,3 +292,30 @@ fn list_works_from_a_directory_that_no_longer_exists() {
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     assert_eq!(received(app), Request::List);
 }
+
+#[test]
+fn an_absolute_cwd_works_from_a_deleted_directory() {
+    let dir = TestDir::new("abs-gone");
+    let gone = dir.0.join("gone");
+    fs::create_dir(&gone).expect("create directory");
+    let app = fake_app(&dir.socket(), Reply::Opened(SessionId::new(2)));
+
+    let output = Command::new("/bin/sh")
+        .args(["-c", "rmdir \"$PWD\" && exec \"$0\" open --cwd /tmp"])
+        .arg(env!("CARGO_BIN_EXE_trestle"))
+        .current_dir(&gone)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TRESTLE_SOCKET", dir.socket())
+        .output()
+        .expect("run trestle");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(
+        received(app),
+        Request::Open {
+            cwd: Some("/tmp".to_owned()),
+            command: None,
+        }
+    );
+}

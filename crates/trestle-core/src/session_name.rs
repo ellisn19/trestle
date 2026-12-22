@@ -1,3 +1,5 @@
+const MAX_NAME_CHARS: usize = 64;
+
 pub fn default_name(command: &str) -> String {
     command
         .split_whitespace()
@@ -5,7 +7,9 @@ pub fn default_name(command: &str) -> String {
         .and_then(|program| program.rsplit('/').next())
         .filter(|name| !name.is_empty())
         .unwrap_or("shell")
-        .to_owned()
+        .chars()
+        .take(MAX_NAME_CHARS)
+        .collect()
 }
 
 #[cfg(test)]
@@ -26,5 +30,10 @@ mod tests {
     fn an_empty_command_gives_shell() {
         assert_eq!(default_name(""), "shell");
         assert_eq!(default_name("   "), "shell");
+    }
+
+    #[test]
+    fn a_very_long_name_is_cut_short() {
+        assert_eq!(default_name(&"é".repeat(5000)), "é".repeat(64));
     }
 }

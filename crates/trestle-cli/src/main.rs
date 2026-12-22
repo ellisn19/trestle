@@ -142,6 +142,9 @@ fn session_id(text: &str) -> Result<SessionId, String> {
 }
 
 fn resolve_cwd_here(dir: &str) -> Result<String, String> {
+    if Path::new(dir).is_absolute() {
+        return Ok(dir.to_owned());
+    }
     let base = env::current_dir()
         .map_err(|error| format!("cannot read the current directory: {error}"))?;
     resolve_cwd(dir, &base)
