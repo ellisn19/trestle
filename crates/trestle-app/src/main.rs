@@ -6,10 +6,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
-    Action, App, Bounds, Context, FocusHandle, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
-    Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, TitlebarOptions,
-    Window, WindowBounds, WindowControlArea, WindowOptions, actions, div, font, prelude::*, px,
-    rgb, size,
+    Action, App, Bounds, Context, Div, FocusHandle, IntoElement, KeyBinding, KeyDownEvent,
+    Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent,
+    TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, actions, div, font,
+    prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -24,6 +24,7 @@ const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const TAB_BAR_HEIGHT: f32 = 28.0;
+const TAB_ENTRY_WIDTH: f32 = 160.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -34,6 +35,21 @@ fn terminal_cell_width(cx: &App) -> f32 {
         text_system
             .ch_advance(font_id, px(FONT_SIZE))
             .expect("measure the terminal font"),
+    )
+}
+
+fn tab_contents(name: &str, tree: &PaneTree, sessions: &SessionList<Session>) -> (Div, Div) {
+    let markers = tree
+        .leaves()
+        .into_iter()
+        .filter_map(|id| sessions.get(id))
+        .map(|session| {
+            let (symbol, colour) = status_marker(session.status());
+            div().text_color(rgb(colour)).child(symbol)
+        });
+    (
+        div().min_w_0().truncate().child(name.to_owned()),
+        div().flex().flex_shrink_0().gap_1().children(markers),
     )
 }
 
@@ -527,15 +543,7 @@ impl Render for Trestle {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let markers = entry
-                    .value()
-                    .leaves()
-                    .into_iter()
-                    .filter_map(|id| self.sessions.get(id))
-                    .map(|session| {
-                        let (symbol, colour) = status_marker(session.status());
-                        div().text_color(rgb(colour)).child(symbol)
-                    });
+                let (label, markers) = tab_contents(entry.name(), entry.value(), &self.sessions);
                 div()
                     .flex()
                     .justify_between()
@@ -553,8 +561,8 @@ impl Render for Trestle {
                             cx.notify();
                         }),
                     )
-                    .child(div().truncate().child(entry.name().to_owned()))
-                    .child(div().flex().flex_shrink_0().gap_1().children(markers))
+                    .child(label)
+                    .child(markers)
             });
         let sidebar_panel = div()
             .flex()
@@ -602,7 +610,82 @@ impl Render for Trestle {
             .bg(rgb(0x181818))
             .window_control_area(WindowControlArea::Drag)
             .when(!self.horizontal_tabs, |bar| bar.child(toggle));
-        let tab_bar = div().h(px(TAB_BAR_HEIGHT)).w_full().bg(rgb(0x181818));
+        let tab_entries = self
+            .tabs
+            .entries()
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                let tab = entry.id();
+                let (label, markers) = tab_contents(entry.name(), entry.value(), &self.sessions);
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .w(px(TAB_ENTRY_WIDTH))
+                    .h_full()
+                    .px_2()
+                    .text_color(rgb(0xdddddd))
+                    .when(selected_tab == Some(tab), |row| row.bg(rgb(0x3a3a3a)))
+                    .debug_selector(move || format!("tab-entry-{index}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                            this.select_tab(index);
+                            cx.notify();
+                        }),
+                    )
+                    .child(label)
+                    .child(markers)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .flex_shrink_0()
+                            .size(px(18.))
+                            .rounded_sm()
+                            .hover(|style| style.bg(rgb(0x5a5a5a)))
+                            .debug_selector(move || format!("tab-close-{index}"))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_tab(tab, cx);
+                                }),
+                            )
+                            .child("×"),
+                    )
+            });
+        let new_tab = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(24.))
+            .rounded_sm()
+            .hover(|style| style.bg(rgb(0x3a3a3a)))
+            .debug_selector(|| "new-tab".into())
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event: &MouseDownEvent, _window, cx| {
+                    this.new_session();
+                    cx.notify();
+                }),
+            )
+            .child("+");
+        let tab_bar = div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_1()
+            .h(px(TAB_BAR_HEIGHT))
+            .w_full()
+            .bg(rgb(0x181818))
+            .children(tab_entries)
+            .child(new_tab);
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewSession, _window, cx| {
@@ -1059,6 +1142,71 @@ mod tests {
     fn click_element(cx: &mut VisualTestContext, name: &'static str) {
         let bounds = cx.debug_bounds(name).expect("element is on screen");
         cx.simulate_click(bounds.center(), Modifiers::default());
+    }
+
+    const TAB_ENTRY_NAMES: [&str; 3] = ["tab-entry-0", "tab-entry-1", "tab-entry-2"];
+    const TAB_CLOSE_NAMES: [&str; 3] = ["tab-close-0", "tab-close-1", "tab-close-2"];
+
+    #[gpui::test]
+    fn each_tab_entry_in_the_bar_selects_its_own_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-b cmd-t cmd-t");
+        for name in TAB_ENTRY_NAMES {
+            assert!(cx.debug_bounds(name).is_some(), "{name} is not drawn");
+        }
+        assert!(cx.debug_bounds("tab-entry-3").is_none());
+
+        for (index, name) in TAB_ENTRY_NAMES.into_iter().enumerate() {
+            click_element(cx, name);
+            let expected =
+                view.read_with(cx, |this, _| this.tabs.entries()[index].value().focused());
+            assert_eq!(
+                view.read_with(cx, |this, _| selected_index(this)),
+                Some(index)
+            );
+            assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(expected));
+        }
+    }
+
+    #[gpui::test]
+    fn closing_a_tab_from_its_entry_closes_all_its_panes_and_keeps_the_selection(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-b cmd-t cmd-d cmd-t cmd-1");
+        let selected_before =
+            view.read_with(cx, |this, _| this.tabs.selected().map(|entry| entry.id()));
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            4
+        );
+
+        click_element(cx, TAB_CLOSE_NAMES[1]);
+
+        assert_eq!(view.read_with(cx, |this, _| this.tabs.entries().len()), 2);
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            2
+        );
+        assert_eq!(
+            view.read_with(cx, |this, _| this.tabs.selected().map(|entry| entry.id())),
+            selected_before
+        );
+    }
+
+    #[gpui::test]
+    fn the_plus_button_in_the_bar_opens_a_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-b");
+
+        click_element(cx, "new-tab");
+
+        assert_eq!(view.read_with(cx, |this, _| this.tabs.entries().len()), 2);
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            2
+        );
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(1));
     }
 
     #[gpui::test]
