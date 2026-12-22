@@ -5,7 +5,10 @@ mod session_list;
 mod session_name;
 mod status;
 
-pub use control::{MAX_BODY_LEN, ProtocolError, Reply, Request, SessionSummary, frame_body_len};
+pub use control::{
+    MAX_BODY_LEN, ProtocolError, Reply, Request, SOCKET_ENV_VAR, SessionSummary, frame_body_len,
+    socket_path,
+};
 pub use pane_layout::{Direction, PaneTree, Split};
 pub use session::SessionId;
 pub use session_list::{Entry, SessionList};

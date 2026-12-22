@@ -1,7 +1,9 @@
+mod control;
 mod input;
 mod render;
 mod session;
 
+pub use control::{ControlError, ControlServer, Pending};
 pub use input::{Key, key_bytes};
 pub use render::{Run, colour_value, grid_size, runs};
 

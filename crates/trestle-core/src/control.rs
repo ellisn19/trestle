@@ -1,8 +1,21 @@
+use std::ffi::OsStr;
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 use crate::{SessionId, Status};
 
 pub const MAX_BODY_LEN: usize = 64 * 1024;
+
+pub const SOCKET_ENV_VAR: &str = "TRESTLE_SOCKET";
+
+const SOCKET_RELATIVE_PATH: &str = "Library/Application Support/Trestle/trestle.sock";
+
+pub fn socket_path(override_path: Option<&OsStr>, home: &Path) -> PathBuf {
+    match override_path.filter(|path| !path.is_empty()) {
+        Some(path) => PathBuf::from(path),
+        None => home.join(SOCKET_RELATIVE_PATH),
+    }
+}
 
 const LIST: u8 = 1;
 const OPEN: u8 = 2;
@@ -491,6 +504,30 @@ mod tests {
     fn a_summary_prints_as_one_line_with_tabs_between_fields() {
         let line = summary(3, "zsh", Status::Running).to_string();
         assert_eq!(line, "3\tzsh\trunning");
+    }
+
+    #[test]
+    fn the_default_socket_is_in_application_support() {
+        assert_eq!(
+            socket_path(None, Path::new("/Users/someone")),
+            PathBuf::from("/Users/someone/Library/Application Support/Trestle/trestle.sock")
+        );
+    }
+
+    #[test]
+    fn the_socket_override_replaces_the_default() {
+        assert_eq!(
+            socket_path(Some(OsStr::new("/tmp/t.sock")), Path::new("/Users/someone")),
+            PathBuf::from("/tmp/t.sock")
+        );
+    }
+
+    #[test]
+    fn an_empty_socket_override_is_ignored() {
+        assert_eq!(
+            socket_path(Some(OsStr::new("")), Path::new("/Users/someone")),
+            socket_path(None, Path::new("/Users/someone"))
+        );
     }
 
     #[test]
