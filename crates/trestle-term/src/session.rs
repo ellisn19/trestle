@@ -91,6 +91,23 @@ fn colours(cell: &Cell) -> (Color, Color) {
     }
 }
 
+const FALLBACK_SHELL: &str = "/bin/zsh";
+
+pub fn command_shell(command: &str, user_shell: Option<&str>) -> Shell {
+    let program = user_shell
+        .filter(|path| !path.is_empty())
+        .unwrap_or(FALLBACK_SHELL);
+    Shell::new(
+        program.to_owned(),
+        vec![
+            "-l".to_owned(),
+            "-i".to_owned(),
+            "-c".to_owned(),
+            command.to_owned(),
+        ],
+    )
+}
+
 fn with_default_term(mut env: HashMap<String, String>) -> HashMap<String, String> {
     env.entry("TERM".to_owned())
         .or_insert_with(|| "xterm-256color".to_owned());
@@ -381,6 +398,39 @@ mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
+
+    fn login_command(program: &str, command: &str) -> Shell {
+        Shell::new(
+            program.to_owned(),
+            vec![
+                "-l".to_owned(),
+                "-i".to_owned(),
+                "-c".to_owned(),
+                command.to_owned(),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_command_runs_through_the_user_shell_as_a_login_shell() {
+        assert_eq!(
+            command_shell("npm run dev", Some("/bin/bash")),
+            login_command("/bin/bash", "npm run dev")
+        );
+    }
+
+    #[test]
+    fn a_command_runs_through_zsh_when_no_shell_is_set() {
+        assert_eq!(command_shell("ls", None), login_command("/bin/zsh", "ls"));
+    }
+
+    #[test]
+    fn an_empty_shell_path_falls_back_to_zsh() {
+        assert_eq!(
+            command_shell("ls", Some("")),
+            login_command("/bin/zsh", "ls")
+        );
+    }
 
     #[test]
     fn default_term_is_xterm_256color() {

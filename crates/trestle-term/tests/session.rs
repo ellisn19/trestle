@@ -6,7 +6,9 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell, Status, close_sessions};
+use trestle_term::{
+    Color, NamedColor, Session, SessionConfig, Shell, Status, close_sessions, command_shell,
+};
 
 struct TestHome(PathBuf);
 
@@ -75,6 +77,37 @@ fn new_session_in_tmp_prints_tmp_for_pwd() {
     let lines = wait_for_marker(&session, "TRESTLE_DONE_1");
     let printed = lines
         .iter()
+        .find(|line| line.starts_with('/'))
+        .expect("pwd printed a path");
+    assert_eq!(
+        fs::canonicalize(printed).expect("pwd output is a real path"),
+        fs::canonicalize("/tmp").expect("/tmp exists"),
+    );
+}
+
+#[test]
+fn a_command_runs_in_the_given_directory_and_the_session_finishes() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: Some(command_shell("pwd", Some("/bin/sh"))),
+        working_directory: Some(PathBuf::from("/tmp")),
+        env: HashMap::from([("HOME".to_owned(), home.0.display().to_string())]),
+    })
+    .expect("spawn session");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.has_exited() {
+        assert!(
+            Instant::now() < deadline,
+            "session did not finish within 5 seconds"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let printed = session
+        .screen_lines()
+        .into_iter()
         .find(|line| line.starts_with('/'))
         .expect("pwd printed a path");
     assert_eq!(

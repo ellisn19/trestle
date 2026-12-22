@@ -10,5 +10,5 @@ pub use render::{Run, colour_value, grid_size, runs};
 pub use alacritty_terminal::term::{Config, Term};
 pub use alacritty_terminal::tty::Shell;
 pub use alacritty_terminal::vte::ansi::{Color, NamedColor};
-pub use session::{Session, SessionConfig, close_sessions};
+pub use session::{Session, SessionConfig, close_sessions, command_shell};
 pub use trestle_core::{Direction, PaneTree, SessionId, SessionList, Split, Status, default_name};
