@@ -25,6 +25,7 @@ const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const TAB_BAR_HEIGHT: f32 = 28.0;
 const TAB_ENTRY_WIDTH: f32 = 160.0;
+const TAB_MARKERS_MAX_WIDTH: f32 = 96.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -193,6 +194,16 @@ impl Trestle {
             let _ = weak_view.update(cx, |this: &mut Trestle, _| this.close_all());
             true
         });
+        let mut last_width = window.viewport_size().width;
+        cx.observe_window_bounds(window, move |this, window, cx| {
+            let width = window.viewport_size().width;
+            if width != last_width {
+                last_width = width;
+                this.reveal_selected_tab();
+                cx.notify();
+            }
+        })
+        .detach();
         cx.on_app_quit(|this, _| {
             this.close_all();
             async {}
@@ -407,9 +418,12 @@ impl Trestle {
     }
 
     fn close_tab(&mut self, tab: SessionId, cx: &mut Context<Self>) {
+        let was_selected = self.tabs.selected().map(|entry| entry.id()) == Some(tab);
         let closed = self.take_tab_sessions(tab);
         self.reset_view();
-        self.reveal_selected_tab();
+        if was_selected {
+            self.reveal_selected_tab();
+        }
         self.finish_closing(closed, cx);
     }
 
@@ -656,7 +670,7 @@ impl Render for Trestle {
                         }),
                     )
                     .child(label)
-                    .child(markers)
+                    .child(markers.max_w(px(TAB_MARKERS_MAX_WIDTH)).overflow_hidden())
                     .child(
                         div()
                             .flex()
@@ -701,6 +715,7 @@ impl Render for Trestle {
             .flex()
             .flex_1()
             .min_w_0()
+            .h_full()
             .gap_1()
             .overflow_x_scroll()
             .track_scroll(&self.tab_scroll)
@@ -1305,6 +1320,73 @@ mod tests {
             Some(index)
         );
         assert!(entry_in_view(cx, TAB_ENTRY_NAMES[index]));
+    }
+
+    #[gpui::test]
+    fn a_tab_with_many_panes_keeps_its_close_button_inside_its_entry(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-b cmd-d cmd-d cmd-d cmd-d cmd-d cmd-d");
+        cx.simulate_keystrokes("cmd-shift-d cmd-shift-d cmd-shift-d cmd-shift-d");
+        assert_eq!(view.read_with(cx, |this, _| panes(this).len()), 11);
+
+        let entry = cx
+            .debug_bounds(TAB_ENTRY_NAMES[0])
+            .expect("tab entry is drawn");
+        let close = cx
+            .debug_bounds(TAB_CLOSE_NAMES[0])
+            .expect("close button is drawn");
+        assert!(close.right() <= entry.right(), "{close:?} leaves {entry:?}");
+    }
+
+    #[gpui::test]
+    fn shrinking_the_window_keeps_the_selected_tab_in_view(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-b cmd-t cmd-t cmd-t");
+        assert!(entry_in_view(cx, TAB_ENTRY_NAMES[3]));
+
+        cx.simulate_resize(size(px(400.), px(600.)));
+        cx.run_until_parked();
+
+        assert!(entry_in_view(cx, TAB_ENTRY_NAMES[3]));
+    }
+
+    #[gpui::test]
+    fn clicking_the_edge_of_the_bar_above_a_tab_selects_it(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-b cmd-t");
+        let entry = cx
+            .debug_bounds(TAB_ENTRY_NAMES[0])
+            .expect("tab entry is drawn");
+
+        cx.simulate_click(
+            point(entry.center().x, px(TOOLBAR_HEIGHT + 1.0)),
+            Modifiers::default(),
+        );
+
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(0));
+    }
+
+    #[gpui::test]
+    fn closing_another_tab_leaves_the_bar_where_it_was_scrolled(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes(
+            "cmd-b cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-1",
+        );
+        let bar = cx
+            .debug_bounds("tab-entries")
+            .expect("tab bar is on screen");
+        cx.simulate_event(ScrollEvent {
+            position: bar.center(),
+            delta: ScrollDelta::Lines(point(0.0, -500.0)),
+            ..Default::default()
+        });
+        assert!(entry_in_view(cx, TAB_ENTRY_NAMES[11]));
+
+        click_element(cx, "tab-close-10");
+
+        assert_eq!(view.read_with(cx, |this, _| this.tabs.entries().len()), 11);
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(0));
+        assert!(entry_in_view(cx, TAB_ENTRY_NAMES[10]));
     }
 
     #[gpui::test]
