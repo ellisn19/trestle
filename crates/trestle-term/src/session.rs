@@ -298,11 +298,8 @@ impl Session {
             .collect()
     }
 
-    pub fn close(mut self) {
-        self.end_remaining_jobs();
-        if let Some(cleanup) = self.cleanup.take() {
-            let _ = cleanup.join();
-        }
+    pub fn close(self) {
+        close_sessions([self]);
     }
 
     fn shutdown(&mut self) -> Option<JoinHandle<()>> {
@@ -326,6 +323,18 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.shutdown();
+    }
+}
+
+pub fn close_sessions(sessions: impl IntoIterator<Item = Session>) {
+    let mut sessions: Vec<Session> = sessions.into_iter().collect();
+    for session in &mut sessions {
+        session.end_remaining_jobs();
+    }
+    for session in &mut sessions {
+        if let Some(cleanup) = session.cleanup.take() {
+            let _ = cleanup.join();
+        }
     }
 }
 

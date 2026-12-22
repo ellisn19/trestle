@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell, Status};
+use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell, Status, close_sessions};
 
 struct TestHome(PathBuf);
 
@@ -270,6 +270,37 @@ fn closing_a_session_returns_once_its_child_is_gone() {
         .expect("close returned");
 
     wait_until_gone(&pid, Duration::from_millis(100));
+}
+
+#[test]
+fn closing_many_sessions_whose_children_ignore_hup_waits_once() {
+    let home = TestHome::new();
+    let sessions: Vec<Session> = (0..3)
+        .map(|_| spawn_script(&home, "echo TRESTLE_PID=$$; trap '' HUP; sleep 30"))
+        .collect();
+    let pids: Vec<String> = sessions
+        .iter()
+        .map(|session| {
+            let lines = wait_for_marker(session, "TRESTLE_PID=");
+            lines
+                .iter()
+                .find_map(|line| line.strip_prefix("TRESTLE_PID="))
+                .expect("pid line")
+                .to_owned()
+        })
+        .collect();
+
+    let started = Instant::now();
+    close_sessions(sessions);
+    let elapsed = started.elapsed();
+
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "closing three sessions took {elapsed:?}, longer than one grace period"
+    );
+    for pid in &pids {
+        wait_until_gone(pid, Duration::from_millis(100));
+    }
 }
 
 #[test]
