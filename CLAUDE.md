@@ -79,4 +79,4 @@ Open work is tracked as GitHub issues on ellisn19/trestle. This file does not co
 gh issue list --repo ellisn19/trestle
 ```
 
-Issues #7 (waiting-for-input detection) and #8 (CLI transport and session identity) are the decisions to make first. Settle them before building the status indicator or the CLI transport.
+Issue #8 (CLI transport and session identity) is a decision to make first. Settle it before building the CLI transport.
