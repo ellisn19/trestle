@@ -542,6 +542,45 @@ fn a_session_is_finished_within_a_second_of_its_process_exiting() {
 }
 
 #[test]
+fn a_finished_session_ends_its_background_jobs_before_it_is_closed() {
+    let home = TestHome::new();
+    let mut session = spawn_script(
+        &home,
+        "set -m; (trap '' HUP; sleep 30) & echo TRESTLE_JOB=$!; exit 0",
+    );
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(5));
+
+    wait_until_gone(&job, Duration::from_secs(5));
+}
+
+#[test]
+fn closing_a_session_as_soon_as_it_finishes_waits_for_its_jobs_to_end() {
+    let home = TestHome::new();
+    let mut session = spawn_script(
+        &home,
+        "set -m; (trap '' HUP; sleep 30) & echo TRESTLE_JOB=$!; exit 0",
+    );
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(5));
+
+    session.close();
+    wait_until_gone(&job, Duration::ZERO);
+}
+
+#[test]
 fn a_finished_session_keeps_its_output_and_shows_no_cursor() {
     let home = TestHome::new();
     let mut session = spawn_script(&home, "printf TRESTLE_LAST_WORDS");

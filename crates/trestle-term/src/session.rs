@@ -114,6 +114,7 @@ pub struct Session {
     master: File,
     status: StatusTracker,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
+    cleanup: Option<JoinHandle<()>>,
 }
 
 impl Session {
@@ -161,6 +162,7 @@ impl Session {
             master,
             status: StatusTracker::new(Instant::now()),
             reader: Some(reader),
+            cleanup: None,
         })
     }
 
@@ -214,7 +216,21 @@ impl Session {
             output,
             at_prompt: self.at_prompt(),
         };
-        self.status.update(Instant::now(), observation)
+        let changed = self.status.update(Instant::now(), observation);
+        if changed && self.status() == Status::Finished {
+            self.end_remaining_jobs();
+        }
+        changed
+    }
+
+    fn end_remaining_jobs(&mut self) {
+        if let Some(waiter) = self.shutdown() {
+            let pid = self.pid;
+            self.cleanup = Some(thread::spawn(move || {
+                let _ = waiter.join();
+                kill_session(pid);
+            }));
+        }
     }
 
     fn at_prompt(&self) -> bool {
@@ -283,9 +299,9 @@ impl Session {
     }
 
     pub fn close(mut self) {
-        if let Some(waiter) = self.shutdown() {
-            let _ = waiter.join();
-            kill_session(self.pid);
+        self.end_remaining_jobs();
+        if let Some(cleanup) = self.cleanup.take() {
+            let _ = cleanup.join();
         }
     }
 
