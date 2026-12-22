@@ -684,6 +684,7 @@ impl Render for Trestle {
             .flex_shrink_0()
             .size(px(24.))
             .rounded_sm()
+            .text_color(rgb(0xdddddd))
             .hover(|style| style.bg(rgb(0x3a3a3a)))
             .debug_selector(|| "new-tab".into())
             .on_mouse_down(
