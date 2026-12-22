@@ -9,8 +9,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, Status, colour_value,
-    grid_size, key_bytes, runs,
+    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, Status, close_sessions,
+    colour_value, grid_size, key_bytes, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -122,6 +122,11 @@ impl Trestle {
             let _ = weak_view.update(cx, |this: &mut Trestle, _| this.close_all());
             true
         });
+        cx.on_app_quit(|this, _| {
+            this.close_all();
+            async {}
+        })
+        .detach();
         Self {
             start_session,
             sessions,
@@ -267,11 +272,12 @@ impl Trestle {
     }
 
     fn close_all(&mut self) {
-        while let Some(tab) = self.tabs.entries().first().map(|entry| entry.id()) {
-            for session in self.take_tab_sessions(tab) {
-                session.close();
-            }
-        }
+        let tabs: Vec<SessionId> = self.tabs.entries().iter().map(|entry| entry.id()).collect();
+        let sessions: Vec<Session> = tabs
+            .into_iter()
+            .flat_map(|tab| self.take_tab_sessions(tab))
+            .collect();
+        close_sessions(sessions);
     }
 }
 
@@ -882,6 +888,34 @@ mod tests {
         );
 
         cx.simulate_keystrokes("cmd-w");
+        assert!(view.read_with(cx, |this, _| {
+            this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
+        }));
+    }
+
+    #[gpui::test]
+    fn shutting_down_ends_every_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            3
+        );
+
+        cx.cx.update(|cx| cx.shutdown());
+
+        assert!(view.read_with(cx, |this, _| {
+            this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
+        }));
+    }
+
+    #[gpui::test]
+    fn closing_the_window_ends_every_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+
+        assert!(cx.simulate_close());
+
         assert!(view.read_with(cx, |this, _| {
             this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
         }));
