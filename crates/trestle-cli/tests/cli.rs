@@ -1,5 +1,7 @@
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::UnixListener;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -256,4 +258,37 @@ fn help_exits_0_and_prints_the_usage() {
 
     assert!(output.status.success());
     assert!(stdout(&output).contains("Usage"));
+}
+
+#[test]
+fn an_argument_that_is_not_utf8_is_wrong_usage() {
+    let output = Command::new(env!("CARGO_BIN_EXE_trestle"))
+        .args([OsStr::new("open"), OsStr::from_bytes(b"\xff")])
+        .env_clear()
+        .output()
+        .expect("run trestle");
+
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("not valid UTF-8"));
+}
+
+#[test]
+fn list_works_from_a_directory_that_no_longer_exists() {
+    let dir = TestDir::new("gone");
+    let gone = dir.0.join("gone");
+    fs::create_dir(&gone).expect("create directory");
+    let app = fake_app(&dir.socket(), Reply::Sessions(Vec::new()));
+
+    let output = Command::new("/bin/sh")
+        .args(["-c", "rmdir \"$PWD\" && exec \"$0\" list"])
+        .arg(env!("CARGO_BIN_EXE_trestle"))
+        .current_dir(&gone)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("TRESTLE_SOCKET", dir.socket())
+        .output()
+        .expect("run trestle");
+
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    assert_eq!(received(app), Request::List);
 }

@@ -49,8 +49,7 @@ struct Options {
 }
 
 fn main() -> ExitCode {
-    let args: Vec<String> = env::args().skip(1).collect();
-    match parse(&args) {
+    match arguments().and_then(|args| parse(&args)) {
         Ok(Parsed::Help) => {
             println!("{USAGE}");
             ExitCode::SUCCESS
@@ -68,6 +67,16 @@ fn main() -> ExitCode {
             ExitCode::from(2)
         }
     }
+}
+
+fn arguments() -> Result<Vec<String>, String> {
+    env::args_os()
+        .skip(1)
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|arg| format!("argument {} is not valid UTF-8", arg.display()))
+        })
+        .collect()
 }
 
 fn parse(args: &[String]) -> Result<Parsed, String> {
@@ -132,6 +141,12 @@ fn session_id(text: &str) -> Result<SessionId, String> {
         .map_err(|_| format!("'{text}' is not a session id"))
 }
 
+fn resolve_cwd_here(dir: &str) -> Result<String, String> {
+    let base = env::current_dir()
+        .map_err(|error| format!("cannot read the current directory: {error}"))?;
+    resolve_cwd(dir, &base)
+}
+
 fn resolve_cwd(dir: &str, base: &Path) -> Result<String, String> {
     base.join(dir)
         .into_os_string()
@@ -140,12 +155,10 @@ fn resolve_cwd(dir: &str, base: &Path) -> Result<String, String> {
 }
 
 fn execute(command: Command) -> Result<(), String> {
-    let base = env::current_dir()
-        .map_err(|error| format!("cannot read the current directory: {error}"))?;
     let request = match command {
         Command::List => Request::List,
         Command::Open { cwd, command } => Request::Open {
-            cwd: cwd.map(|dir| resolve_cwd(&dir, &base)).transpose()?,
+            cwd: cwd.map(|dir| resolve_cwd_here(&dir)).transpose()?,
             command,
         },
         Command::Send { id, text } => Request::Send { id, text },

@@ -231,3 +231,24 @@ fn a_request_the_app_does_not_answer_gets_an_error_reply() {
     drop(pending);
     drop(server);
 }
+
+#[test]
+fn a_file_that_is_not_a_socket_is_left_alone() {
+    let dir = TestDir::new("file");
+    DirBuilder::new()
+        .mode(0o700)
+        .create(&dir.0)
+        .expect("create private directory");
+    fs::write(dir.socket(), "keep me").expect("write file");
+
+    let error = ControlServer::start(&dir.socket()).err();
+
+    assert!(
+        matches!(error, Some(ControlError::NotASocket(_))),
+        "error: {error:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(dir.socket()).expect("read file"),
+        "keep me"
+    );
+}

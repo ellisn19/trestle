@@ -2,7 +2,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,6 +24,7 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 pub enum ControlError {
     PathTooLong(PathBuf),
     UnsafeDirectory(PathBuf),
+    NotASocket(PathBuf),
     AlreadyRunning,
     Io(io::Error),
 }
@@ -41,6 +42,9 @@ impl fmt::Display for ControlError {
                 "{} must be owned by you and closed to other users",
                 path.display()
             ),
+            ControlError::NotASocket(path) => {
+                write!(f, "{} exists and is not a socket", path.display())
+            }
             ControlError::AlreadyRunning => f.write_str("Trestle is already running"),
             ControlError::Io(error) => write!(f, "{error}"),
         }
@@ -95,11 +99,7 @@ impl ControlServer {
             .unwrap_or(Path::new("."));
         create_private_directory(directory)?;
         let lock = acquire_lock(&directory.join(LOCK_FILE_NAME))?;
-        match fs::remove_file(socket) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
+        remove_stale_socket(socket)?;
         let listener = UnixListener::bind(socket)?;
         fs::set_permissions(socket, Permissions::from_mode(0o600))?;
         listener.set_nonblocking(true)?;
@@ -143,6 +143,15 @@ fn create_private_directory(directory: &Path) -> Result<(), ControlError> {
         return Err(ControlError::UnsafeDirectory(directory.to_path_buf()));
     }
     Ok(())
+}
+
+fn remove_stale_socket(socket: &Path) -> Result<(), ControlError> {
+    match fs::symlink_metadata(socket) {
+        Ok(metadata) if metadata.file_type().is_socket() => Ok(fs::remove_file(socket)?),
+        Ok(_) => Err(ControlError::NotASocket(socket.to_path_buf())),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
 }
 
 fn acquire_lock(path: &Path) -> Result<File, ControlError> {
