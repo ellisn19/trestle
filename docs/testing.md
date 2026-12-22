@@ -191,6 +191,22 @@ Run by hand after changes to the `trestle` command, the control socket, or how t
 
 **Not tested yet:** a caller from another user account, which the app refuses by user id.
 
+## Horizontal tabs check (issue #11)
+
+Run by hand after changes to the tab bar, the layouts, or how tabs close. Use real mouse clicks, and record the result below with the date and commit.
+
+1. Start the app and press Cmd+B. Expect a tab bar in place of the sidebar, no sidebar button, and a terminal that is wider and one row shorter (`stty size`).
+2. Open a second tab with Cmd+T and a third with the plus button. Click each one. Expect only that tab's own output.
+3. Split a tab, start `nohup sleep 43301 >/dev/null 2>&1 &` in each pane, then click the tab's close button. Expect both jobs to end and the other tabs to stay.
+4. Open tabs until there are twelve. Expect the bar to scroll to the newest one. Press Cmd+1. Expect it to scroll back.
+5. Run `seq 1 200`, then scroll over the bar. Expect the bar to move and the terminal to stay still.
+6. Run `trestle open 'sleep 300'`. Expect a new tab, and the selected tab to stay selected.
+7. Close every tab with its close button. Expect the app to quit after the last one.
+
+Names that do not fit are cut short with an ellipsis. To see one, start the app with `SHELL` set to a link with a long name.
+
+**Result (2026-12-21, commit 1ae2561):** all seven steps passed. Step 5 was run once and the others twice. Some scripted key presses did not reach the app: the first few in an earlier run, which was discarded, and one Cmd+T in a later run. A separate test of 128 presses lost none, 64 of them on the build before this change. The cause is not known.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
