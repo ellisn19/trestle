@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
@@ -89,6 +90,7 @@ struct Trestle {
     start_session: fn() -> io::Result<Session>,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
+    closing: Vec<JoinHandle<()>>,
     pane_sizes: HashMap<SessionId, (usize, usize)>,
     grid: (usize, usize),
     focus_handle: FocusHandle,
@@ -138,6 +140,7 @@ impl Trestle {
             start_session,
             sessions,
             tabs,
+            closing: Vec::new(),
             pane_sizes: HashMap::new(),
             grid: (0, 0),
             focus_handle,
@@ -285,6 +288,9 @@ impl Trestle {
             .flat_map(|tab| self.take_tab_sessions(tab))
             .collect();
         close_sessions(sessions);
+        for cleanup in self.closing.drain(..) {
+            let _ = cleanup.join();
+        }
     }
 }
 
@@ -480,6 +486,9 @@ impl Render for Trestle {
                     }
                     cx.quit();
                 } else {
+                    this.closing.retain(|cleanup| !cleanup.is_finished());
+                    this.closing
+                        .extend(closed.into_iter().filter_map(Session::begin_close));
                     cx.notify();
                 }
             }))
@@ -628,6 +637,7 @@ mod tests {
     use super::*;
     use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, point};
     use std::cell::Cell;
+    use std::process::Command;
     use std::rc::Rc;
     use std::thread;
     use std::time::Instant;
@@ -953,6 +963,45 @@ mod tests {
         assert!(view.read_with(cx, |this, _| {
             this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
         }));
+    }
+
+    #[gpui::test]
+    fn shutting_down_ends_the_jobs_of_a_tab_that_was_just_closed(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t");
+        let session = view.read_with(cx, |this, _| this.sessions.entries()[1].id());
+        wait_until(&view, cx, |this| shows(this, session, "READY>"));
+        type_line(cx, "(trap '' HUP; echo SET; exec sleep 30) & echo JOB=$!");
+        let job = |this: &Trestle| {
+            let lines = this.sessions.get(session)?.screen_lines();
+            lines
+                .iter()
+                .find_map(|line| line.strip_prefix("JOB=").map(str::to_owned))
+        };
+        wait_until(&view, cx, |this| {
+            job(this).is_some()
+                && this.sessions.get(session).is_some_and(|session| {
+                    session
+                        .screen_lines()
+                        .iter()
+                        .any(|line| line.ends_with("SET"))
+                })
+        });
+        let pid = view.read_with(cx, |this, _| job(this)).expect("job pid");
+
+        cx.simulate_keystrokes("cmd-w");
+        cx.cx.update(|cx| cx.shutdown());
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .expect("run kill")
+            .success()
+        {
+            assert!(Instant::now() < deadline, "job {pid} is still running");
+            thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[gpui::test]
