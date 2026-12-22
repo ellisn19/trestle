@@ -312,35 +312,21 @@ impl Trestle {
     }
 
     fn close_session(&mut self, session: SessionId, cx: &mut Context<Self>) {
-        let closed = self.close_pane(session);
-        self.closing.retain(|cleanup| !cleanup.is_finished());
-        self.closing
-            .extend(closed.into_iter().filter_map(Session::begin_close));
-        if self.tabs.entries().is_empty() {
-            cx.quit();
-        }
-        cx.notify();
-    }
-
-    fn close_pane(&mut self, session: SessionId) -> Vec<Session> {
         let Some(tab) = self.tab_showing(session) else {
-            return Vec::new();
+            return;
         };
-        let only_pane = self
-            .tabs
-            .get(tab)
-            .is_some_and(|tree| tree.leaves().len() == 1);
-        let closed = if only_pane {
-            self.take_tab_sessions(tab)
+        let Some(tree) = self.tabs.get_mut(tab) else {
+            return;
+        };
+        if tree.leaves().len() == 1 {
+            self.close_tab(tab, cx);
         } else {
-            if let Some(tree) = self.tabs.get_mut(tab) {
-                tree.close(session);
-            }
+            tree.close(session);
             self.pane_sizes.remove(&session);
-            self.sessions.close(session).into_iter().collect()
-        };
-        self.reset_view();
-        closed
+            let closed = self.sessions.close(session).into_iter().collect();
+            self.reset_view();
+            self.finish_closing(closed, cx);
+        }
     }
 
     fn tab_showing(&self, session: SessionId) -> Option<SessionId> {
@@ -362,6 +348,22 @@ impl Trestle {
                 self.sessions.close(id)
             })
             .collect()
+    }
+
+    fn close_tab(&mut self, tab: SessionId, cx: &mut Context<Self>) {
+        let closed = self.take_tab_sessions(tab);
+        self.reset_view();
+        self.finish_closing(closed, cx);
+    }
+
+    fn finish_closing(&mut self, closed: Vec<Session>, cx: &mut Context<Self>) {
+        self.closing.retain(|cleanup| !cleanup.is_finished());
+        self.closing
+            .extend(closed.into_iter().filter_map(Session::begin_close));
+        if self.tabs.entries().is_empty() {
+            cx.quit();
+        }
+        cx.notify();
     }
 
     fn refresh_sessions(&mut self) -> bool {
@@ -1040,6 +1042,25 @@ mod tests {
         cx.simulate_keystrokes("cmd-w");
         assert!(view.read_with(cx, |this, _| {
             this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
+        }));
+    }
+
+    #[gpui::test]
+    fn closing_a_split_tab_closes_all_its_panes(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+        let split = view.read_with(cx, |this, _| this.tabs.entries()[1].id());
+        let split_panes = view.read_with(cx, |this, _| panes(this));
+        assert_eq!(split_panes.len(), 2);
+
+        view.update(cx, |this, cx| this.close_tab(split, cx));
+
+        assert!(view.read_with(cx, |this, _| {
+            this.tabs.entries().len() == 1
+                && this.sessions.entries().len() == 1
+                && split_panes
+                    .iter()
+                    .all(|pane| this.sessions.get(*pane).is_none())
         }));
     }
 
