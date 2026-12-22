@@ -580,3 +580,17 @@ fn a_session_is_finished_within_a_second_of_its_process_exiting() {
     session.send_input(b"go\n");
     wait_for_status(&mut session, Status::Finished, Duration::from_secs(1));
 }
+
+#[test]
+fn a_finished_session_keeps_its_output_and_shows_no_cursor() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "printf TRESTLE_LAST_WORDS");
+
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(5));
+    let lines = session.screen_lines();
+    assert!(
+        lines.iter().any(|line| line == "TRESTLE_LAST_WORDS"),
+        "screen: {lines:?}"
+    );
+    assert_eq!(session.cursor(), None);
+}

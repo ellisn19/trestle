@@ -179,6 +179,9 @@ impl Session {
     }
 
     pub fn send_input(&self, bytes: &[u8]) {
+        if self.has_exited() {
+            return;
+        }
         self.term.lock().scroll_display(Scroll::Bottom);
         self.notifier.notify(bytes.to_vec());
     }
@@ -230,7 +233,7 @@ impl Session {
 
     pub fn cursor(&self) -> Option<(usize, usize)> {
         let term = self.term.lock();
-        if !term.mode().contains(TermMode::SHOW_CURSOR) {
+        if self.has_exited() || !term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
         }
         let point = term.grid().cursor.point;
