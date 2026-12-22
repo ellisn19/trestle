@@ -10,7 +10,8 @@ Layers run from cheapest to most expensive. Push a check down to the lowest laye
 2. **Terminal conformance tests** feed escape-sequence byte fixtures into `alacritty_terminal` and assert on the grid: characters, colours, cursor position, scroll region, alternate screen. They check that our wrapper handles the parser output correctly, not that alacritty is correct.
 3. **PTY integration tests** spawn a real shell in a pseudo-terminal, send commands, and assert on output. They cover the path from PTY bytes to the terminal model.
 4. **CLI tests** run the command-line interface that agents will use to open and control sessions. They start the built binary as a subprocess and check exit codes, stdout, and effects on app state.
-5. **Manual visual checks** on macOS for GPUI rendering. The checklist is in this document (below).
+5. **Window tests** run the real `trestle-app` view in GPUI's simulated window, without a display. They send keys, clicks, and resizes, and assert on tabs, panes, focus, and session status.
+6. **Manual visual checks** on macOS for GPUI rendering. The checklist is in this document (below).
 
 ## Where tests live
 
@@ -27,7 +28,8 @@ crates/
 - **Unit tests** sit in `#[cfg(test)] mod tests` at the bottom of the module they test. They can reach private items.
 - **Integration tests** sit in `crates/<crate>/tests/`. They use only the public API. Conformance and PTY tests go in `crates/trestle-term/tests/`. CLI tests go in `crates/trestle-cli/tests/` and use `env!("CARGO_BIN_EXE_<name>")` to run the built binary.
 - **Fixtures** live in `crates/<crate>/tests/fixtures/`. Conformance inputs are raw byte files (`.bin`) with a matching expected-state file (`.expected.txt` or a Rust table in the test). Fixtures are checked in and never generated at test time. The test that uses a fixture names it after what it covers, so no comment is needed.
-- **trestle-app** has no pixel tests. Its logic is pushed down into `trestle-core` so it is covered by unit tests.
+- **Window tests** sit in `mod tests` in `crates/trestle-app/src/main.rs`, because a binary crate has no public API for a `tests/` directory to use. They need GPUI's `test-support` feature, which is a dev-dependency only.
+- **trestle-app** has no pixel tests. Logic that does not need GPUI is pushed down into `trestle-core` or `trestle-term` and tested there.
 
 ## What runs before a push
 
@@ -35,7 +37,7 @@ Run `scripts/check.sh` on this Mac. It runs, in order:
 
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
-3. `cargo test --workspace` (unit, conformance, PTY, and CLI tests)
+3. `cargo test --workspace` (unit, conformance, PTY, CLI, and window tests)
 
 Warnings fail the build. A test that is skipped or marked `#[ignore]` gives its reason in the attribute, for example `#[ignore = "needs a display"]`.
 
@@ -53,6 +55,14 @@ PTY tests are the most likely source of flakiness, so they follow these rules:
 - **Timeouts are upper bounds.** Each wait has a deadline (for example 5 seconds) that fails the test when it passes. No test uses a fixed `sleep` to wait for output.
 - **Clean up.** The child process is killed and the temp directory removed when the test ends, including on failure.
 - **Locale and network.** Tests set `LC_ALL=C` and make no network calls.
+
+## What window tests cannot show
+
+- **Pixels.** The simulated window uses placeholder fonts and draws nothing, so colours, glyphs, and the cursor block still need the manual checks.
+- **Quitting.** The simulated platform ignores a quit request. Tests show that the last tab and session are gone, not that the app exits.
+- **Real mouse and keyboard delivery.** Events are handed straight to GPUI, so macOS focus and shortcut handling are not covered.
+
+Window tests start an interactive `/bin/sh` with a cleared environment and a fixed prompt, because they type into it. That prompt is their ready marker. The simulated clock only moves when a test advances it, so tests advance it in a loop with a deadline while they wait for the shell.
 
 ## vttest (manual)
 
