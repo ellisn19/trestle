@@ -8,8 +8,8 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, colour_value, grid_size,
-    key_bytes, remove_exited, runs,
+    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, Status, colour_value,
+    grid_size, key_bytes, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -17,6 +17,14 @@ const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
+
+fn status_marker(status: Status) -> (&'static str, u32) {
+    match status {
+        Status::Running => ("●", 0x4caf50),
+        Status::WaitingForInput => ("◆", 0xffb300),
+        Status::Finished => ("○", 0x9e9e9e),
+    }
+}
 
 fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     let modifiers = keystroke.modifiers;
@@ -189,28 +197,26 @@ impl Trestle {
             .collect()
     }
 
-    fn forget_exited_panes(&mut self, exited: Vec<SessionId>) {
-        for session in exited {
-            self.pane_sizes.remove(&session);
-            let Some(tab) = self
-                .tabs
-                .entries()
-                .iter()
-                .find(|entry| entry.value().leaves().contains(&session))
-                .map(|entry| entry.id())
-            else {
-                continue;
-            };
-            let only_pane = self
-                .tabs
-                .get(tab)
-                .is_some_and(|tree| tree.leaves().len() == 1);
-            if only_pane {
-                self.tabs.close(tab);
-            } else if let Some(tree) = self.tabs.get_mut(tab) {
-                tree.close(session);
+    fn refresh_sessions(&mut self) -> bool {
+        let visible = self
+            .selected_tab()
+            .map(PaneTree::leaves)
+            .unwrap_or_default();
+        let ids: Vec<SessionId> = self
+            .sessions
+            .entries()
+            .iter()
+            .map(|entry| entry.id())
+            .collect();
+        let mut redraw = false;
+        for id in ids {
+            if let Some(session) = self.sessions.get_mut(id) {
+                let output = session.take_output();
+                let status_changed = session.refresh_status(output);
+                redraw |= status_changed || (output && visible.contains(&id));
             }
         }
+        redraw
     }
 
     fn close_all(&mut self) {
@@ -326,7 +332,19 @@ impl Render for Trestle {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
+                let markers = entry
+                    .value()
+                    .leaves()
+                    .into_iter()
+                    .filter_map(|id| self.sessions.get(id))
+                    .map(|session| {
+                        let (symbol, colour) = status_marker(session.status());
+                        div().text_color(rgb(colour)).child(symbol)
+                    });
                 div()
+                    .flex()
+                    .justify_between()
+                    .gap_2()
                     .px_2()
                     .py_1()
                     .text_color(rgb(0xdddddd))
@@ -340,7 +358,8 @@ impl Render for Trestle {
                             cx.notify();
                         }),
                     )
-                    .child(entry.name().to_owned())
+                    .child(div().truncate().child(entry.name().to_owned()))
+                    .child(div().flex().flex_shrink_0().gap_1().children(markers))
             });
         let sidebar_panel = div()
             .flex()
@@ -534,19 +553,7 @@ fn main() {
                                 .timer(Duration::from_millis(16))
                                 .await;
                             let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                let tab_sessions = this
-                                    .selected_tab()
-                                    .map(PaneTree::leaves)
-                                    .unwrap_or_default();
-                                let output = tab_sessions.into_iter().fold(false, |output, id| {
-                                    this.sessions.get(id).is_some_and(Session::take_output) | output
-                                });
-                                let exited = remove_exited(&mut this.sessions);
-                                let removed = !exited.is_empty();
-                                this.forget_exited_panes(exited);
-                                if this.tabs.entries().is_empty() {
-                                    cx.quit();
-                                } else if output || removed {
+                                if this.refresh_sessions() {
                                     cx.notify();
                                 }
                             });

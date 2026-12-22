@@ -6,7 +6,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Color, NamedColor, Session, SessionConfig, SessionList, Shell, remove_exited};
+use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell, Status};
 
 struct TestHome(PathBuf);
 
@@ -322,44 +322,6 @@ fn closing_a_session_whose_shell_already_exited_ends_its_jobs() {
 }
 
 #[test]
-fn removing_exited_sessions_keeps_the_running_ones() {
-    let home = TestHome::new();
-    let exited = Session::spawn(SessionConfig {
-        name: "exited".to_owned(),
-        command: sh(&home, "exit 0"),
-        working_directory: None,
-        env: HashMap::new(),
-    })
-    .expect("spawn session");
-    let running = Session::spawn(SessionConfig {
-        name: "running".to_owned(),
-        command: sh(&home, "sleep 30"),
-        working_directory: None,
-        env: HashMap::new(),
-    })
-    .expect("spawn session");
-
-    let mut sessions = SessionList::new();
-    sessions.add("exited".to_owned(), exited);
-    sessions.add("running".to_owned(), running);
-
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !sessions.entries()[0].value().has_exited() {
-        assert!(Instant::now() < deadline, "shell did not exit");
-        thread::sleep(Duration::from_millis(10));
-    }
-
-    assert_eq!(remove_exited(&mut sessions).len(), 1);
-    let names: Vec<&str> = sessions
-        .entries()
-        .iter()
-        .map(|entry| entry.name())
-        .collect();
-    assert_eq!(names, ["running"]);
-    assert!(remove_exited(&mut sessions).is_empty());
-}
-
-#[test]
 fn cursor_sits_after_the_text_written() {
     let home = TestHome::new();
     let session = Session::spawn(SessionConfig {
@@ -484,4 +446,150 @@ fn wait_for_flag(session: &Session) {
         );
         thread::sleep(Duration::from_millis(20));
     }
+}
+
+fn spawn_script(home: &TestHome, script: &str) -> Session {
+    Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(home, script),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session")
+}
+
+fn refreshed_status(session: &mut Session) -> Status {
+    let output = session.take_output();
+    session.refresh_status(output);
+    session.status()
+}
+
+fn wait_for_status(session: &mut Session, expected: Status, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while refreshed_status(session) != expected {
+        assert!(
+            Instant::now() < deadline,
+            "status {expected:?} not seen within {timeout:?}; screen: {:?}",
+            session.screen_lines()
+        );
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn assert_stays_running(session: &mut Session, period: Duration) {
+    let deadline = Instant::now() + period;
+    while Instant::now() < deadline {
+        assert_eq!(refreshed_status(session), Status::Running);
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_session_blocked_on_a_prompt_is_waiting_for_input() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "printf 'TRESTLE_ASK? '; read go");
+
+    wait_for_status(
+        &mut session,
+        Status::WaitingForInput,
+        Duration::from_secs(5),
+    );
+}
+
+#[test]
+fn a_session_reading_raw_or_hidden_input_is_waiting_without_prompt_text() {
+    for mode in ["-icanon", "-echo"] {
+        let home = TestHome::new();
+        let mut session = spawn_script(&home, &format!("stty {mode}; echo TRESTLE_MODE; read go"));
+
+        wait_for_status(
+            &mut session,
+            Status::WaitingForInput,
+            Duration::from_secs(5),
+        );
+    }
+}
+
+#[test]
+fn a_session_printing_output_is_running() {
+    let home = TestHome::new();
+    let mut session = spawn_script(
+        &home,
+        "printf TRESTLE_PRINTING; while :; do printf .; sleep 0.1; done",
+    );
+
+    wait_for_marker(&session, "TRESTLE_PRINTING");
+    assert_stays_running(&mut session, Duration::from_millis(2500));
+}
+
+#[test]
+fn a_silent_command_that_shows_no_prompt_is_running() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "echo TRESTLE_WORKING; sleep 30");
+
+    wait_for_marker(&session, "TRESTLE_WORKING");
+    assert_stays_running(&mut session, Duration::from_millis(2500));
+}
+
+#[test]
+fn a_session_is_finished_within_a_second_of_its_process_exiting() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "printf 'TRESTLE_LEAVE? '; read go; exit 0");
+
+    wait_for_marker(&session, "TRESTLE_LEAVE?");
+    session.send_input(b"go\n");
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(1));
+}
+
+#[test]
+fn a_finished_session_ends_its_background_jobs_before_it_is_closed() {
+    let home = TestHome::new();
+    let mut session = spawn_script(
+        &home,
+        "set -m; (trap '' HUP; sleep 30) & echo TRESTLE_JOB=$!; exit 0",
+    );
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(5));
+
+    wait_until_gone(&job, Duration::from_secs(5));
+}
+
+#[test]
+fn closing_a_session_as_soon_as_it_finishes_waits_for_its_jobs_to_end() {
+    let home = TestHome::new();
+    let mut session = spawn_script(
+        &home,
+        "set -m; (trap '' HUP; sleep 30) & echo TRESTLE_JOB=$!; exit 0",
+    );
+
+    let lines = wait_for_marker(&session, "TRESTLE_JOB=");
+    let job = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("TRESTLE_JOB="))
+        .expect("job line")
+        .to_owned();
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(5));
+
+    session.close();
+    wait_until_gone(&job, Duration::ZERO);
+}
+
+#[test]
+fn a_finished_session_keeps_its_output_and_shows_no_cursor() {
+    let home = TestHome::new();
+    let mut session = spawn_script(&home, "printf TRESTLE_LAST_WORDS");
+
+    wait_for_status(&mut session, Status::Finished, Duration::from_secs(5));
+    let lines = session.screen_lines();
+    assert!(
+        lines.iter().any(|line| line == "TRESTLE_LAST_WORDS"),
+        "screen: {lines:?}"
+    );
+    assert_eq!(session.cursor(), None);
 }

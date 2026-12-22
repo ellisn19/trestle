@@ -1,12 +1,14 @@
 use std::collections::HashMap;
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use trestle_core::{SessionId, SessionList, default_name};
+use rustix::termios::{LocalModes, tcgetattr};
+use trestle_core::{Observation, Status, StatusTracker, default_name};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -109,7 +111,10 @@ pub struct Session {
     notifier: Notifier,
     events: Events,
     pid: libc::pid_t,
+    master: File,
+    status: StatusTracker,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
+    cleanup: Option<JoinHandle<()>>,
 }
 
 impl Session {
@@ -127,6 +132,7 @@ impl Session {
             0,
         )?;
         let pid = pty.child().id() as libc::pid_t;
+        let master = pty.file().try_clone()?;
         let events = Events::default();
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
@@ -153,7 +159,10 @@ impl Session {
             notifier,
             events,
             pid,
+            master,
+            status: StatusTracker::new(Instant::now()),
             reader: Some(reader),
+            cleanup: None,
         })
     }
 
@@ -172,6 +181,9 @@ impl Session {
     }
 
     pub fn send_input(&self, bytes: &[u8]) {
+        if self.has_exited() {
+            return;
+        }
         self.term.lock().scroll_display(Scroll::Bottom);
         self.notifier.notify(bytes.to_vec());
     }
@@ -194,13 +206,50 @@ impl Session {
         self.events.exited.load(Ordering::Acquire)
     }
 
+    pub fn status(&self) -> Status {
+        self.status.status()
+    }
+
+    pub fn refresh_status(&mut self, output: bool) -> bool {
+        let observation = Observation {
+            exited: self.has_exited(),
+            output,
+            at_prompt: self.at_prompt(),
+        };
+        let changed = self.status.update(Instant::now(), observation);
+        if changed && self.status() == Status::Finished {
+            self.end_remaining_jobs();
+        }
+        changed
+    }
+
+    fn end_remaining_jobs(&mut self) {
+        if let Some(waiter) = self.shutdown() {
+            let pid = self.pid;
+            self.cleanup = Some(thread::spawn(move || {
+                let _ = waiter.join();
+                kill_session(pid);
+            }));
+        }
+    }
+
+    fn at_prompt(&self) -> bool {
+        let after_text = self.term.lock().grid().cursor.point.column.0 > 0;
+        after_text
+            || tcgetattr(&self.master).is_ok_and(|terminal| {
+                !terminal
+                    .local_modes
+                    .contains(LocalModes::ICANON | LocalModes::ECHO)
+            })
+    }
+
     pub fn application_cursor(&self) -> bool {
         self.term.lock().mode().contains(TermMode::APP_CURSOR)
     }
 
     pub fn cursor(&self) -> Option<(usize, usize)> {
         let term = self.term.lock();
-        if !term.mode().contains(TermMode::SHOW_CURSOR) {
+        if self.has_exited() || !term.mode().contains(TermMode::SHOW_CURSOR) {
             return None;
         }
         let point = term.grid().cursor.point;
@@ -250,9 +299,9 @@ impl Session {
     }
 
     pub fn close(mut self) {
-        if let Some(waiter) = self.shutdown() {
-            let _ = waiter.join();
-            kill_session(self.pid);
+        self.end_remaining_jobs();
+        if let Some(cleanup) = self.cleanup.take() {
+            let _ = cleanup.join();
         }
     }
 
@@ -272,19 +321,6 @@ impl Session {
         });
         Some(waiter)
     }
-}
-
-pub fn remove_exited(sessions: &mut SessionList<Session>) -> Vec<SessionId> {
-    let exited: Vec<SessionId> = sessions
-        .entries()
-        .iter()
-        .filter(|entry| entry.value().has_exited())
-        .map(|entry| entry.id())
-        .collect();
-    for id in &exited {
-        sessions.close(*id);
-    }
-    exited
 }
 
 impl Drop for Session {

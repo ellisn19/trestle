@@ -100,12 +100,12 @@ Run by hand after changes to the sidebar, session list, or shortcut code. Record
 2. Press Cmd+T. Expect a second entry, selected, with a new shell.
 3. Press Cmd+1. Expect the first entry selected and its output shown.
 4. Press Cmd+W. Expect the selected entry removed and the other session shown.
-5. Type `exit` in a session with another session open. Expect its entry removed and the app still running. Close the last session with Cmd+W. Expect the app to quit (`pgrep -fl trestle-app` finds nothing).
+5. Type `exit` in a session with another session open. Expect its entry to stay, marked finished, and the app still running. Press Cmd+W and expect the entry removed. Close the last session with Cmd+W. Expect the app to quit (`pgrep -fl trestle-app` finds nothing).
 6. Create two sessions with different output, then click the first sidebar entry. Expect only the first session's output shown.
 
 **Result (2026-12-19, commit 0e89ded):** steps 1–4 passed. Steps were sent through System Events and checked with screen captures.
 
-**Result (2026-12-19, commit fc399ef):** step 5 passed. The app stayed up after `exit` and quit after Cmd+W closed the last session.
+**Result (2026-12-19, commit fc399ef):** step 5 passed as it was then written, when `exit` removed the entry. The app stayed up after `exit` and quit after Cmd+W closed the last session.
 
 **Result (2026-12-19, commit 42f92e2 and later):** step 6 passed. Clicking the first sidebar entry showed that session's output. The check was run by hand; an automated click did not reach the sidebar.
 
@@ -135,6 +135,21 @@ Run by hand after changes to the cursor or pane drawing code. Activate the app b
 3. Split with Cmd+D. Expect the block only in the focused pane, not in the other.
 
 **Result (2026-12-20, commit 70daacc):** steps 1 and 2 passed. Keystrokes were sent through System Events and checked with screen captures. Step 3 has not been checked yet.
+
+## Status indicator check (issue #4)
+
+Run by hand after changes to status detection, the sidebar, or session closing. Activate the app before each keystroke, and record the result below with the date and commit.
+
+1. Start the app and leave the prompt alone for two seconds. Expect an amber diamond in the sidebar row.
+2. Run `while :; do date; sleep 0.2; done`. Expect a green circle.
+3. Press Cmd+T, run `sleep 4; exit`, then press Cmd+1 straight away. Expect the second row to show a green circle, then a hollow grey circle once the shell exits, without selecting it.
+4. Press Ctrl+C, then Cmd+D, and run `sleep 60` in the new pane. Expect two markers in the first row: an amber diamond, then a green circle.
+5. Press Cmd+2 and type. Expect the old output still shown, no cursor, and no typed text. Press Cmd+W. Expect the row removed.
+6. Press Cmd+W to close the `sleep` pane, then run `exit` in the last session. Expect the app to stay open and show a hollow grey circle. Press Cmd+W. Expect the app to quit.
+
+**Result (2026-12-21, commit a18a3fc):** all six steps passed. Keystrokes were sent through System Events and checked with screen captures. The one second limit for finished is covered by an integration test, not by this check.
+
+**Not tested yet:** a coding agent running inside the app, and a tab with enough panes for the markers to crowd out the name.
 
 ## Not tested yet
 
