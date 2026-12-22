@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::io;
+use std::os::fd::{AsRawFd, RawFd};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -111,7 +112,8 @@ pub struct Session {
     notifier: Notifier,
     events: Events,
     pid: libc::pid_t,
-    master: File,
+    master: Option<File>,
+    pty_fd: RawFd,
     status: StatusTracker,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
     cleanup: Option<JoinHandle<()>>,
@@ -133,6 +135,7 @@ impl Session {
         )?;
         let pid = pty.child().id() as libc::pid_t;
         let master = pty.file().try_clone()?;
+        let pty_fd = pty.file().as_raw_fd();
         let events = Events::default();
         let term = Arc::new(FairMutex::new(Term::new(
             Config::default(),
@@ -159,7 +162,8 @@ impl Session {
             notifier,
             events,
             pid,
-            master,
+            master: Some(master),
+            pty_fd,
             status: StatusTracker::new(Instant::now()),
             reader: Some(reader),
             cleanup: None,
@@ -236,11 +240,15 @@ impl Session {
     fn at_prompt(&self) -> bool {
         let after_text = self.term.lock().grid().cursor.point.column.0 > 0;
         after_text
-            || tcgetattr(&self.master).is_ok_and(|terminal| {
-                !terminal
-                    .local_modes
-                    .contains(LocalModes::ICANON | LocalModes::ECHO)
-            })
+            || self
+                .master
+                .as_ref()
+                .and_then(|master| tcgetattr(master).ok())
+                .is_some_and(|terminal| {
+                    !terminal
+                        .local_modes
+                        .contains(LocalModes::ICANON | LocalModes::ECHO)
+                })
     }
 
     pub fn application_cursor(&self) -> bool {
@@ -298,19 +306,25 @@ impl Session {
             .collect()
     }
 
-    pub fn close(mut self) {
+    pub fn begin_close(mut self) -> Option<JoinHandle<()>> {
         self.end_remaining_jobs();
-        if let Some(cleanup) = self.cleanup.take() {
-            let _ = cleanup.join();
-        }
+        self.cleanup.take()
+    }
+
+    pub fn close(self) {
+        close_sessions([self]);
     }
 
     fn shutdown(&mut self) -> Option<JoinHandle<()>> {
         let _ = self.notifier.0.send(Msg::Shutdown);
         let reader = self.reader.take()?;
         let pid = self.pid;
+        let master = self.master.take();
+        let pty_fd = self.pty_fd;
         let waiter = thread::spawn(move || {
             if let Ok((event_loop, _)) = reader.join() {
+                drop(master);
+                hang_up(pty_fd);
                 let _tty_guard = TTY_LOCK.lock().unwrap();
                 drop(event_loop);
             }
@@ -329,9 +343,25 @@ impl Drop for Session {
     }
 }
 
+pub fn close_sessions(sessions: impl IntoIterator<Item = Session>) {
+    let closing: Vec<JoinHandle<()>> = sessions
+        .into_iter()
+        .filter_map(Session::begin_close)
+        .collect();
+    for cleanup in closing {
+        let _ = cleanup.join();
+    }
+}
+
 static TTY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 const KILL_AFTER: Duration = Duration::from_secs(2);
+
+fn hang_up(pty_fd: RawFd) {
+    if let Ok(null) = File::open("/dev/null") {
+        unsafe { libc::dup2(null.as_raw_fd(), pty_fd) };
+    }
+}
 
 fn kill_session(session: libc::pid_t) {
     let mut pids: Vec<libc::pid_t> = vec![0; 32768];

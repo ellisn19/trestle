@@ -59,7 +59,7 @@ PTY tests are the most likely source of flakiness, so they follow these rules:
 ## What window tests cannot show
 
 - **Pixels.** The simulated window uses placeholder fonts and draws nothing, so colours, glyphs, and the cursor block still need the manual checks.
-- **Quitting.** The simulated platform ignores a quit request. Tests show that the last tab and session are gone, not that the app exits.
+- **Quitting.** The simulated platform ignores a quit request. Tests show that sessions end on shutdown and that Cmd+Q asks the app to quit, not that the app exits.
 - **Real mouse and keyboard delivery.** Events are handed straight to GPUI, so macOS focus and shortcut handling are not covered.
 
 Window tests start an interactive `/bin/sh` with a cleared environment and a fixed prompt, because they type into it. That prompt is their ready marker. The simulated clock only moves when a test advances it, so tests advance it in a loop with a deadline while they wait for the shell.
@@ -160,6 +160,20 @@ Run by hand after changes to status detection, the sidebar, or session closing. 
 **Result (2026-12-21, commit a18a3fc):** all six steps passed. Keystrokes were sent through System Events and checked with screen captures. The one second limit for finished is covered by an integration test, not by this check.
 
 **Not tested yet:** a coding agent running inside the app, and a tab with enough panes for the markers to crowd out the name.
+
+## Native window check (issue #6)
+
+Run by hand after changes to quitting, the app menu, or how sessions close. Activate the app before each keystroke, and record the result below with the date and commit.
+
+1. Start the app. Expect one window, and an app menu whose only item is Quit Trestle.
+2. Run `nohup sleep 43210 >/dev/null 2>&1 &`, press Cmd+T, then press Cmd+D. Expect three sessions.
+3. Press Cmd+Q. Expect the app to exit within about 3 seconds, with no shell or `sleep` left (`pgrep -f 'sleep 43210'` finds nothing).
+4. Repeat steps 1 and 2, then choose Quit Trestle from the menu. Expect the same.
+5. Repeat steps 1 and 2, then quit from the Dock. Expect the same.
+
+**Result (2026-12-21, commit 7ef2b4a):** all five steps passed, each quit taking under a second. Step 5 used `NSRunningApplication.terminate` in place of a click on the Dock. The menu bar shows the title `trestle-app`, because macOS uses the program's file name until the app is packaged.
+
+**Not tested yet:** logging out or restarting with sessions open, and Intel Macs.
 
 ## Not tested yet
 

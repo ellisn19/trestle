@@ -1,16 +1,18 @@
 use std::collections::HashMap;
 use std::io;
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
     Action, App, Bounds, Context, FocusHandle, IntoElement, KeyBinding, KeyDownEvent, Keystroke,
-    MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, TitlebarOptions, Window,
-    WindowBounds, WindowControlArea, WindowOptions, actions, div, font, prelude::*, px, rgb, size,
+    Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent, TitlebarOptions,
+    Window, WindowBounds, WindowControlArea, WindowOptions, actions, div, font, prelude::*, px,
+    rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
-    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, Status, colour_value,
-    grid_size, key_bytes, runs,
+    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, Status, close_sessions,
+    colour_value, grid_size, key_bytes, runs,
 };
 
 const FONT_SIZE: f32 = 14.0;
@@ -63,7 +65,13 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
 
 actions!(
     trestle,
-    [NewSession, CloseSession, SplitVertical, SplitHorizontal]
+    [
+        NewSession,
+        CloseSession,
+        SplitVertical,
+        SplitHorizontal,
+        Quit
+    ]
 );
 
 #[derive(Clone, PartialEq, Debug, Action)]
@@ -82,6 +90,7 @@ struct Trestle {
     start_session: fn() -> io::Result<Session>,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
+    closing: Vec<JoinHandle<()>>,
     pane_sizes: HashMap<SessionId, (usize, usize)>,
     grid: (usize, usize),
     focus_handle: FocusHandle,
@@ -122,10 +131,16 @@ impl Trestle {
             let _ = weak_view.update(cx, |this: &mut Trestle, _| this.close_all());
             true
         });
+        cx.on_app_quit(|this, _| {
+            this.close_all();
+            async {}
+        })
+        .detach();
         Self {
             start_session,
             sessions,
             tabs,
+            closing: Vec::new(),
             pane_sizes: HashMap::new(),
             grid: (0, 0),
             focus_handle,
@@ -267,10 +282,14 @@ impl Trestle {
     }
 
     fn close_all(&mut self) {
-        while let Some(tab) = self.tabs.entries().first().map(|entry| entry.id()) {
-            for session in self.take_tab_sessions(tab) {
-                session.close();
-            }
+        let tabs: Vec<SessionId> = self.tabs.entries().iter().map(|entry| entry.id()).collect();
+        let sessions: Vec<Session> = tabs
+            .into_iter()
+            .flat_map(|tab| self.take_tab_sessions(tab))
+            .collect();
+        close_sessions(sessions);
+        for cleanup in self.closing.drain(..) {
+            let _ = cleanup.join();
         }
     }
 }
@@ -467,6 +486,9 @@ impl Render for Trestle {
                     }
                     cx.quit();
                 } else {
+                    this.closing.retain(|cleanup| !cleanup.is_finished());
+                    this.closing
+                        .extend(closed.into_iter().filter_map(Session::begin_close));
                     cx.notify();
                 }
             }))
@@ -533,6 +555,7 @@ impl Render for Trestle {
 
 fn bind_keys(cx: &mut App) {
     cx.bind_keys([
+        KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-t", NewSession, None),
         KeyBinding::new("cmd-w", CloseSession, None),
         KeyBinding::new("cmd-d", SplitVertical, None),
@@ -576,6 +599,11 @@ fn bind_keys(cx: &mut App) {
     );
 }
 
+fn set_up_menu(cx: &mut App) {
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus([Menu::new("Trestle").items([MenuItem::action("Quit Trestle", Quit)])]);
+}
+
 fn main() {
     application().run(|cx: &mut App| {
         cx.on_window_closed(|cx, _| {
@@ -585,6 +613,7 @@ fn main() {
         })
         .detach();
         bind_keys(cx);
+        set_up_menu(cx);
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
@@ -606,7 +635,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, point};
+    use std::cell::Cell;
+    use std::process::Command;
+    use std::rc::Rc;
     use std::thread;
     use std::time::Instant;
     use trestle_term::{SessionConfig, Shell};
@@ -882,6 +914,103 @@ mod tests {
         );
 
         cx.simulate_keystrokes("cmd-w");
+        assert!(view.read_with(cx, |this, _| {
+            this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
+        }));
+    }
+
+    #[gpui::test]
+    fn the_app_menu_offers_quit(cx: &mut TestAppContext) {
+        cx.update(set_up_menu);
+
+        let menus = cx.update(|cx| cx.get_menus()).unwrap_or_default();
+        let [menu] = &menus[..] else {
+            panic!("expected one menu, found {}", menus.len());
+        };
+        assert_eq!(menu.name, "Trestle");
+        let [OwnedMenuItem::Action { name, action, .. }] = &menu.items[..] else {
+            panic!("expected one action in the menu");
+        };
+        assert_eq!(name, "Quit Trestle");
+        assert!(action.partial_eq(&Quit));
+    }
+
+    #[gpui::test]
+    fn cmd_q_asks_the_app_to_quit(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        let requests = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let requests = requests.clone();
+            cx.on_action(move |_: &Quit, _| requests.set(requests.get() + 1));
+        });
+
+        cx.simulate_keystrokes("cmd-q");
+
+        assert_eq!(requests.get(), 1);
+    }
+
+    #[gpui::test]
+    fn shutting_down_ends_every_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            3
+        );
+
+        cx.cx.update(|cx| cx.shutdown());
+
+        assert!(view.read_with(cx, |this, _| {
+            this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
+        }));
+    }
+
+    #[gpui::test]
+    fn shutting_down_ends_the_jobs_of_a_tab_that_was_just_closed(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t");
+        let session = view.read_with(cx, |this, _| this.sessions.entries()[1].id());
+        wait_until(&view, cx, |this| shows(this, session, "READY>"));
+        type_line(cx, "(trap '' HUP; echo SET; exec sleep 30) & echo JOB=$!");
+        let job = |this: &Trestle| {
+            let lines = this.sessions.get(session)?.screen_lines();
+            lines
+                .iter()
+                .find_map(|line| line.strip_prefix("JOB=").map(str::to_owned))
+        };
+        wait_until(&view, cx, |this| {
+            job(this).is_some()
+                && this.sessions.get(session).is_some_and(|session| {
+                    session
+                        .screen_lines()
+                        .iter()
+                        .any(|line| line.ends_with("SET"))
+                })
+        });
+        let pid = view.read_with(cx, |this, _| job(this)).expect("job pid");
+
+        cx.simulate_keystrokes("cmd-w");
+        cx.cx.update(|cx| cx.shutdown());
+
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while Command::new("kill")
+            .args(["-0", &pid])
+            .status()
+            .expect("run kill")
+            .success()
+        {
+            assert!(Instant::now() < deadline, "job {pid} is still running");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn closing_the_window_ends_every_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+
+        assert!(cx.simulate_close());
+
         assert!(view.read_with(cx, |this, _| {
             this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
         }));
