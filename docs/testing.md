@@ -218,7 +218,7 @@ Run by hand after changes to the title bar or its buttons. Scripted mouse events
 5. Drag from the bare title bar. Expect the window to move.
 6. Double-click the bare title bar twice. Expect the window to zoom and return, or whatever the macOS title bar setting says.
 
-**Result (2026-12-22, commit d35edac, macOS 27.3):** all six steps passed with scripted mouse events. The same double-click also zoomed an ordinary macOS window.
+**Result (2026-12-22, commit d35edac, macOS 27.3):** all six steps passed with scripted mouse events. The same double-click also zoomed an ordinary macOS window. Dragging was also confirmed by hand.
 
 ## Not tested yet
 
