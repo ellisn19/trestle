@@ -624,3 +624,22 @@ fn a_finished_session_keeps_its_output_and_shows_no_cursor() {
     );
     assert_eq!(session.cursor(), None);
 }
+
+#[test]
+fn closing_sessions_while_their_shells_start_does_not_stall() {
+    let (done, closed) = mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..12 {
+            let home = TestHome::new();
+            let sessions: Vec<Session> = (0..8)
+                .map(|_| spawn_script(&home, "exec /bin/sh -i"))
+                .collect();
+            close_sessions(sessions);
+        }
+        let _ = done.send(());
+    });
+
+    closed
+        .recv_timeout(Duration::from_secs(30))
+        .expect("every session closed");
+}
