@@ -125,6 +125,9 @@ impl Trestle {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.spawn(async move |this, cx| {
+            let _awake = cx
+                .background_executor()
+                .prevent_app_nap("answering trestle commands and updating session status");
             loop {
                 cx.background_executor().timer(REFRESH_INTERVAL).await;
                 let alive = this.update(cx, |this: &mut Trestle, cx| {
@@ -233,9 +236,6 @@ impl Trestle {
     }
 
     fn open_in_background(&mut self, cwd: Option<&str>, command: Option<&str>) -> Reply {
-        if let Some(dir) = cwd.filter(|dir| !Path::new(dir).is_dir()) {
-            return Reply::Error(format!("{dir} is not a directory"));
-        }
         match self.spawn_session(cwd, command) {
             Ok((id, name)) => {
                 self.tabs.add_in_background(name, PaneTree::new(id));
@@ -281,9 +281,7 @@ impl Trestle {
         if session.has_exited() {
             return Reply::Error(format!("session {id} has finished"));
         }
-        let mut bytes = text.as_bytes().to_vec();
-        bytes.push(b'\r');
-        session.send_input(&bytes);
+        session.send_line(text);
         Reply::Done
     }
 

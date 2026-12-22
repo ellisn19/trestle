@@ -1,8 +1,8 @@
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
@@ -97,15 +97,19 @@ pub fn command_shell(command: &str, user_shell: Option<&str>) -> Shell {
     let program = user_shell
         .filter(|path| !path.is_empty())
         .unwrap_or(FALLBACK_SHELL);
-    Shell::new(
-        program.to_owned(),
-        vec![
-            "-l".to_owned(),
-            "-i".to_owned(),
-            "-c".to_owned(),
-            command.to_owned(),
-        ],
-    )
+    let flags: &[&str] = if program.ends_with("csh") {
+        &["-i", "-c"]
+    } else {
+        &["-l", "-i", "-c"]
+    };
+    let args = flags.iter().copied().chain([command]);
+    Shell::new(program.to_owned(), args.map(str::to_owned).collect())
+}
+
+fn check_can_enter(directory: &Path) -> io::Result<()> {
+    fs::metadata(directory.join("."))
+        .map(|_| ())
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", directory.display())))
 }
 
 fn with_default_term(mut env: HashMap<String, String>) -> HashMap<String, String> {
@@ -138,6 +142,9 @@ pub struct Session {
 
 impl Session {
     pub fn spawn(config: SessionConfig) -> io::Result<Self> {
+        if let Some(directory) = &config.working_directory {
+            check_can_enter(directory)?;
+        }
         let _tty_guard = TTY_LOCK.lock().unwrap();
         let options = Options {
             shell: config.command,
@@ -232,6 +239,16 @@ impl Session {
             self.end_remaining_jobs();
         }
         changed
+    }
+
+    pub fn send_line(&self, text: &str) {
+        let bracketed_paste = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let line = if bracketed_paste {
+            format!("\x1b[200~{}\x1b[201~\r", text.replace('\x1b', ""))
+        } else {
+            format!("{text}\r")
+        };
+        self.send_input(line.as_bytes());
     }
 
     fn end_remaining_jobs(&mut self) {
