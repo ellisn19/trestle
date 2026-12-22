@@ -25,7 +25,7 @@ impl<T> Entry<T> {
 pub struct SessionList<T> {
     entries: Vec<Entry<T>>,
     selected: Option<usize>,
-    next_id: u64,
+    counter: u64,
 }
 
 impl<T> SessionList<T> {
@@ -33,14 +33,26 @@ impl<T> SessionList<T> {
         Self {
             entries: Vec::new(),
             selected: None,
-            next_id: 1,
+            counter: 1,
         }
     }
 
-    pub fn add(&mut self, name: String, value: T) -> SessionId {
-        let id = SessionId::new(self.next_id);
-        self.next_id += 1;
+    pub fn next_id(&self) -> SessionId {
+        SessionId::new(self.counter)
+    }
+
+    pub fn add_in_background(&mut self, name: String, value: T) -> SessionId {
+        let id = self.next_id();
+        self.counter += 1;
         self.entries.push(Entry { id, name, value });
+        if self.selected.is_none() {
+            self.selected = Some(self.entries.len() - 1);
+        }
+        id
+    }
+
+    pub fn add(&mut self, name: String, value: T) -> SessionId {
+        let id = self.add_in_background(name, value);
         self.selected = Some(self.entries.len() - 1);
         id
     }
@@ -123,6 +135,42 @@ mod tests {
     fn adding_a_session_selects_it() {
         let list = three();
         assert_eq!(list.selected().map(|entry| entry.name()), Some("vim"));
+    }
+
+    #[test]
+    fn adding_in_the_background_keeps_the_selection() {
+        let mut list = three();
+        list.select(0);
+        list.add_in_background("htop".to_owned(), "fourth");
+        assert_eq!(list.entries().len(), 4);
+        assert_eq!(list.selected().map(|entry| entry.name()), Some("zsh"));
+    }
+
+    #[test]
+    fn adding_in_the_background_to_an_empty_list_selects_it() {
+        let mut list = SessionList::new();
+        let id = list.add_in_background("zsh".to_owned(), "only");
+        assert_eq!(list.selected().map(|entry| entry.id()), Some(id));
+    }
+
+    #[test]
+    fn the_next_id_is_the_id_the_next_session_gets() {
+        let mut list = SessionList::new();
+        let reserved = list.next_id();
+        assert_eq!(list.next_id(), reserved);
+        let added = list.add_in_background("zsh".to_owned(), 1);
+        assert_eq!(added, reserved);
+        assert_eq!(list.next_id(), SessionId::new(2));
+    }
+
+    #[test]
+    fn ids_are_not_reused_after_a_session_is_closed() {
+        let mut list = SessionList::new();
+        let first = list.add("zsh".to_owned(), 1);
+        list.close(first);
+        let second = list.add("npm".to_owned(), 2);
+        assert_ne!(first, second);
+        assert_eq!(second, list.entries()[0].id());
     }
 
     #[test]
