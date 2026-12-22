@@ -252,3 +252,18 @@ fn a_file_that_is_not_a_socket_is_left_alone() {
         "keep me"
     );
 }
+
+#[test]
+fn a_request_the_caller_gave_up_on_cannot_be_claimed() {
+    let dir = TestDir::new("gave-up");
+    let (server, requests) = start(&dir);
+
+    let reply = exchange(&dir.socket(), &Request::List);
+
+    assert!(matches!(reply, Reply::Error(_)));
+    let pending = requests
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the app receives the request");
+    assert!(!pending.claim());
+    drop(server);
+}

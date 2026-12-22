@@ -5,9 +5,9 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 use std::{error, fmt};
@@ -19,6 +19,7 @@ const LOCK_FILE_NAME: &str = "trestle.lock";
 const READ_TIMEOUT: Duration = Duration::from_secs(1);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const NO_REPLY: &str = "Trestle did not answer in time";
 
 #[derive(Debug)]
 pub enum ControlError {
@@ -69,6 +70,7 @@ impl From<io::Error> for ControlError {
 pub struct Pending {
     request: Request,
     reply: Sender<Reply>,
+    claim: Claim,
 }
 
 impl Pending {
@@ -76,8 +78,43 @@ impl Pending {
         &self.request
     }
 
+    pub fn claim(&self) -> bool {
+        self.claim.try_claim()
+    }
+
     pub fn reply(self, reply: Reply) {
         let _ = self.reply.send(reply);
+    }
+}
+
+#[derive(Clone, Default)]
+struct Claim(Arc<Mutex<ClaimState>>);
+
+#[derive(Default, PartialEq, Eq)]
+enum ClaimState {
+    #[default]
+    Waiting,
+    Claimed,
+    Abandoned,
+}
+
+impl Claim {
+    fn try_claim(&self) -> bool {
+        self.leave_waiting(ClaimState::Claimed)
+    }
+
+    fn try_abandon(&self) -> bool {
+        self.leave_waiting(ClaimState::Abandoned)
+    }
+
+    fn leave_waiting(&self, next: ClaimState) -> bool {
+        let mut state = self.0.lock().unwrap();
+        if *state == ClaimState::Waiting {
+            *state = next;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -221,13 +258,19 @@ fn request_reply(stream: &mut UnixStream, requests: &Sender<Pending>) -> io::Res
 
 fn answer(request: Request, requests: &Sender<Pending>) -> Reply {
     let (sender, replies) = mpsc::channel();
+    let claim = Claim::default();
     let _ = requests.send(Pending {
         request,
         reply: sender,
+        claim: claim.clone(),
     });
-    replies
-        .recv_timeout(REPLY_TIMEOUT)
-        .unwrap_or_else(|_| Reply::Error("Trestle did not answer in time".to_owned()))
+    match replies.recv_timeout(REPLY_TIMEOUT) {
+        Ok(reply) => reply,
+        Err(RecvTimeoutError::Timeout) if claim.try_abandon() => Reply::Error(NO_REPLY.to_owned()),
+        Err(_) => replies
+            .recv()
+            .unwrap_or_else(|_| Reply::Error(NO_REPLY.to_owned())),
+    }
 }
 
 fn encode_reply(reply: Reply) -> io::Result<Vec<u8>> {
@@ -235,4 +278,30 @@ fn encode_reply(reply: Reply) -> io::Result<Vec<u8>> {
         .to_frame()
         .or_else(|error| Reply::Error(error.to_string()).to_frame())
         .map_err(io::Error::other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_waiting_request_is_claimed_once() {
+        let claim = Claim::default();
+        assert!(claim.try_claim());
+        assert!(!claim.try_claim());
+    }
+
+    #[test]
+    fn a_request_abandoned_before_it_is_claimed_cannot_be_claimed() {
+        let claim = Claim::default();
+        assert!(claim.try_abandon());
+        assert!(!claim.try_claim());
+    }
+
+    #[test]
+    fn a_claimed_request_cannot_be_abandoned() {
+        let claim = Claim::default();
+        assert!(claim.try_claim());
+        assert!(!claim.try_abandon());
+    }
 }
