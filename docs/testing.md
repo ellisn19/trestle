@@ -175,6 +175,22 @@ Run by hand after changes to quitting, the app menu, or how sessions close. Acti
 
 **Not tested yet:** logging out or restarting with sessions open, and Intel Macs.
 
+## Command-line check (issue #5)
+
+Run by hand after changes to the `trestle` command, the control socket, or how the app handles requests. Build the workspace first. Set `HOME` to a short temporary folder for both programs, so the check does not touch the real socket. Record the result below with the date and commit.
+
+1. With the app closed, run `trestle list`. Expect an error that Trestle is not running, and exit status 1.
+2. Start the app and run `trestle list`. Expect one session. The socket's folder has mode 0700 and the socket has mode 0600.
+3. Start a second copy of the app. Expect `Trestle is already running`, exit status 1, and no second window. `trestle list` still works.
+4. Run `trestle open --cwd /tmp`. Expect an id. Send `echo $PWD $TRESTLE_SESSION_ID` to it, and expect the directory and the same id.
+5. Run `trestle open -- 'sleep 43401'`, then close it by id. Expect no `sleep` left.
+6. Use an unknown id, a finished session, and a missing directory. Expect an error and exit status 1 each time.
+7. Close the last session. Expect exit status 0, and the app to quit.
+
+**Result (2026-12-21, commit 20d7dad):** all seven steps passed. Closing the last session was repeated seven times, and the command got its reply each time.
+
+**Not tested yet:** a caller from another user account, which the app refuses by user id.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
