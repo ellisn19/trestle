@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -11,10 +13,12 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    Direction, Key, PaneTree, Session, SessionId, SessionList, Split, Status, close_sessions,
-    colour_value, grid_size, key_bytes, runs,
+    ControlServer, Direction, Key, PaneTree, Pending, Reply, Request, SOCKET_ENV_VAR, Session,
+    SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, close_sessions,
+    colour_value, command_shell, default_name, grid_size, key_bytes, runs, socket_path,
 };
 
+const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
@@ -63,6 +67,20 @@ fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
     Some(key)
 }
 
+fn session_config(id: SessionId, cwd: Option<&str>, command: Option<&str>) -> SessionConfig {
+    let shell = std::env::var("SHELL").unwrap_or_default();
+    SessionConfig {
+        name: default_name(command.unwrap_or(shell.as_str())),
+        command: command.map(|command| command_shell(command, Some(shell.as_str()))),
+        working_directory: cwd.map(PathBuf::from),
+        env: HashMap::from([(SESSION_ID_ENV_VAR.to_owned(), id.to_string())]),
+    }
+}
+
+fn unknown_session(id: SessionId) -> Reply {
+    Reply::Error(format!("no session with id {id}"))
+}
+
 actions!(
     trestle,
     [
@@ -87,7 +105,8 @@ struct FocusPane {
 }
 
 struct Trestle {
-    start_session: fn() -> io::Result<Session>,
+    start_session: fn(SessionConfig) -> io::Result<Session>,
+    requests: Receiver<Pending>,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     closing: Vec<JoinHandle<()>>,
@@ -100,15 +119,27 @@ struct Trestle {
 
 impl Trestle {
     fn new(
-        start_session: fn() -> io::Result<Session>,
+        start_session: fn(SessionConfig) -> io::Result<Session>,
+        requests: Receiver<Pending>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.spawn(async move |this, cx| {
+            let _awake = cx
+                .background_executor()
+                .prevent_app_nap("answering trestle commands and updating session status");
             loop {
                 cx.background_executor().timer(REFRESH_INTERVAL).await;
                 let alive = this.update(cx, |this: &mut Trestle, cx| {
-                    if this.refresh_sessions() {
+                    let mut redraw = this.refresh_sessions();
+                    while let Ok(pending) = this.requests.try_recv() {
+                        if pending.claim() {
+                            let reply = this.handle_request(pending.request(), cx);
+                            pending.reply(reply);
+                        }
+                        redraw = true;
+                    }
+                    if redraw {
                         cx.notify();
                     }
                 });
@@ -118,9 +149,10 @@ impl Trestle {
             }
         })
         .detach();
-        let session = start_session().expect("start a terminal session");
-        let name = session.name().to_owned();
         let mut sessions = SessionList::new();
+        let session = start_session(session_config(sessions.next_id(), None, None))
+            .expect("start a terminal session");
+        let name = session.name().to_owned();
         let id = sessions.add(name.clone(), session);
         let mut tabs = SessionList::new();
         tabs.add(name, PaneTree::new(id));
@@ -138,6 +170,7 @@ impl Trestle {
         .detach();
         Self {
             start_session,
+            requests,
             sessions,
             tabs,
             closing: Vec::new(),
@@ -180,25 +213,76 @@ impl Trestle {
         }
     }
 
-    fn spawn_session(&mut self) -> Option<(SessionId, String)> {
-        match (self.start_session)() {
-            Ok(session) => {
-                let name = session.name().to_owned();
-                let id = self.sessions.add(name.clone(), session);
-                Some((id, name))
+    fn spawn_session(
+        &mut self,
+        cwd: Option<&str>,
+        command: Option<&str>,
+    ) -> io::Result<(SessionId, String)> {
+        let id = self.sessions.next_id();
+        let session = (self.start_session)(session_config(id, cwd, command))?;
+        let name = session.name().to_owned();
+        self.sessions.add_in_background(name.clone(), session);
+        Ok((id, name))
+    }
+
+    fn new_session(&mut self) {
+        match self.spawn_session(None, None) {
+            Ok((id, name)) => {
+                self.tabs.add(name, PaneTree::new(id));
+                self.reset_view();
             }
-            Err(error) => {
-                eprintln!("could not start a shell: {error}");
-                None
+            Err(error) => eprintln!("could not start a shell: {error}"),
+        }
+    }
+
+    fn open_in_background(&mut self, cwd: Option<&str>, command: Option<&str>) -> Reply {
+        match self.spawn_session(cwd, command) {
+            Ok((id, name)) => {
+                self.tabs.add_in_background(name, PaneTree::new(id));
+                Reply::Opened(id)
+            }
+            Err(error) => Reply::Error(format!("could not start a session: {error}")),
+        }
+    }
+
+    fn handle_request(&mut self, request: &Request, cx: &mut Context<Self>) -> Reply {
+        match request {
+            Request::List => Reply::Sessions(self.summaries()),
+            Request::Open { cwd, command } => {
+                self.open_in_background(cwd.as_deref(), command.as_deref())
+            }
+            Request::Send { id, text } => self.send_text(*id, text),
+            Request::Close { id } => {
+                if self.sessions.get(*id).is_none() {
+                    return unknown_session(*id);
+                }
+                self.close_session(*id, cx);
+                Reply::Done
             }
         }
     }
 
-    fn new_session(&mut self) {
-        if let Some((id, name)) = self.spawn_session() {
-            self.tabs.add(name, PaneTree::new(id));
-            self.reset_view();
+    fn summaries(&self) -> Vec<SessionSummary> {
+        self.sessions
+            .entries()
+            .iter()
+            .map(|entry| SessionSummary {
+                id: entry.id(),
+                name: entry.name().to_owned(),
+                status: entry.value().status(),
+            })
+            .collect()
+    }
+
+    fn send_text(&self, id: SessionId, text: &str) -> Reply {
+        let Some(session) = self.sessions.get(id) else {
+            return unknown_session(id);
+        };
+        if session.has_exited() {
+            return Reply::Error(format!("session {id} has finished"));
         }
+        session.send_line(text);
+        Reply::Done
     }
 
     fn split_focused(&mut self, split: Split) {
@@ -209,11 +293,14 @@ impl Trestle {
         {
             return;
         }
-        if let Some((id, _)) = self.spawn_session() {
-            if let Some(tree) = self.tabs.selected_value_mut() {
-                tree.split(split, id);
+        match self.spawn_session(None, None) {
+            Ok((id, _)) => {
+                if let Some(tree) = self.tabs.selected_value_mut() {
+                    tree.split(split, id);
+                }
+                self.reset_view();
             }
-            self.reset_view();
+            Err(error) => eprintln!("could not start a shell: {error}"),
         }
     }
 
@@ -224,26 +311,44 @@ impl Trestle {
         }
     }
 
-    fn close_focused_pane(&mut self) -> Vec<Session> {
-        let Some(tree) = self.selected_tab() else {
+    fn close_session(&mut self, session: SessionId, cx: &mut Context<Self>) {
+        let closed = self.close_pane(session);
+        self.closing.retain(|cleanup| !cleanup.is_finished());
+        self.closing
+            .extend(closed.into_iter().filter_map(Session::begin_close));
+        if self.tabs.entries().is_empty() {
+            cx.quit();
+        }
+        cx.notify();
+    }
+
+    fn close_pane(&mut self, session: SessionId) -> Vec<Session> {
+        let Some(tab) = self.tab_showing(session) else {
             return Vec::new();
         };
-        let focused = tree.focused();
-        let only_pane = tree.leaves().len() == 1;
+        let only_pane = self
+            .tabs
+            .get(tab)
+            .is_some_and(|tree| tree.leaves().len() == 1);
         let closed = if only_pane {
-            let Some(tab) = self.tabs.selected().map(|entry| entry.id()) else {
-                return Vec::new();
-            };
             self.take_tab_sessions(tab)
         } else {
-            if let Some(tree) = self.tabs.selected_value_mut() {
-                tree.close(focused);
+            if let Some(tree) = self.tabs.get_mut(tab) {
+                tree.close(session);
             }
-            self.pane_sizes.remove(&focused);
-            self.sessions.close(focused).into_iter().collect()
+            self.pane_sizes.remove(&session);
+            self.sessions.close(session).into_iter().collect()
         };
         self.reset_view();
         closed
+    }
+
+    fn tab_showing(&self, session: SessionId) -> Option<SessionId> {
+        self.tabs
+            .entries()
+            .iter()
+            .find(|entry| entry.value().leaves().contains(&session))
+            .map(|entry| entry.id())
     }
 
     fn take_tab_sessions(&mut self, tab: SessionId) -> Vec<Session> {
@@ -479,17 +584,8 @@ impl Render for Trestle {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
-                let closed = this.close_focused_pane();
-                if this.tabs.entries().is_empty() {
-                    for session in closed {
-                        session.close();
-                    }
-                    cx.quit();
-                } else {
-                    this.closing.retain(|cleanup| !cleanup.is_finished());
-                    this.closing
-                        .extend(closed.into_iter().filter_map(Session::begin_close));
-                    cx.notify();
+                if let Some(focused) = this.selected_tab().map(PaneTree::focused) {
+                    this.close_session(focused, cx);
                 }
             }))
             .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
@@ -605,7 +701,19 @@ fn set_up_menu(cx: &mut App) {
 }
 
 fn main() {
-    application().run(|cx: &mut App| {
+    let home = std::env::var_os("HOME").unwrap_or_default();
+    let socket = socket_path(
+        std::env::var_os(SOCKET_ENV_VAR).as_deref(),
+        Path::new(&home),
+    );
+    let (_control, requests) = match ControlServer::start(&socket) {
+        Ok(control) => control,
+        Err(error) => {
+            eprintln!("trestle-app: {error}");
+            std::process::exit(1);
+        }
+    };
+    application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -625,7 +733,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Trestle::new(Session::spawn_default_shell, window, cx)),
+            |window, cx| cx.new(|cx| Trestle::new(Session::spawn, requests, window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -637,11 +745,16 @@ mod tests {
     use super::*;
     use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, point};
     use std::cell::Cell;
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixStream;
     use std::process::Command;
     use std::rc::Rc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
-    use trestle_term::{SessionConfig, Shell};
+    use trestle_term::{Shell, frame_body_len};
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke {
@@ -714,32 +827,43 @@ mod tests {
         assert_eq!(key_from_keystroke(&stroke), None);
     }
 
-    fn start_test_shell() -> io::Result<Session> {
+    fn start_test_shell(config: SessionConfig) -> io::Result<Session> {
+        let mut args: Vec<String> = [
+            "-i",
+            "HOME=/var/empty",
+            "LC_ALL=C",
+            "PATH=/usr/bin:/bin",
+            "TERM=xterm-256color",
+            "PS1=READY>",
+        ]
+        .map(str::to_owned)
+        .into();
+        args.extend(
+            config
+                .env
+                .into_iter()
+                .map(|(key, value)| format!("{key}={value}")),
+        );
+        args.push("/bin/sh".to_owned());
         Session::spawn(SessionConfig {
             name: "sh".to_owned(),
-            command: Some(Shell::new(
-                "/usr/bin/env".to_owned(),
-                [
-                    "-i",
-                    "HOME=/var/empty",
-                    "LC_ALL=C",
-                    "PATH=/usr/bin:/bin",
-                    "TERM=xterm-256color",
-                    "PS1=READY>",
-                    "/bin/sh",
-                ]
-                .map(str::to_owned)
-                .to_vec(),
-            )),
-            working_directory: None,
+            command: Some(Shell::new("/usr/bin/env".to_owned(), args)),
+            working_directory: config.working_directory,
             env: HashMap::new(),
         })
     }
 
     fn open_window(cx: &mut TestAppContext) -> (Entity<Trestle>, &mut VisualTestContext) {
+        open_window_with(cx, mpsc::channel().1)
+    }
+
+    fn open_window_with(
+        cx: &mut TestAppContext,
+        requests: Receiver<Pending>,
+    ) -> (Entity<Trestle>, &mut VisualTestContext) {
         cx.update(bind_keys);
         let (view, cx) =
-            cx.add_window_view(|window, cx| Trestle::new(start_test_shell, window, cx));
+            cx.add_window_view(|window, cx| Trestle::new(start_test_shell, requests, window, cx));
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.run_until_parked();
         (view, cx)
@@ -1046,5 +1170,319 @@ mod tests {
             1
         );
         assert!(view.read_with(cx, |this, _| this.sessions.get(session).is_none()));
+    }
+
+    fn handle(view: &Entity<Trestle>, cx: &mut VisualTestContext, request: Request) -> Reply {
+        view.update(cx, |this, cx| this.handle_request(&request, cx))
+    }
+
+    fn open_in_background(
+        view: &Entity<Trestle>,
+        cx: &mut VisualTestContext,
+        cwd: Option<&str>,
+    ) -> SessionId {
+        let request = Request::Open {
+            cwd: cwd.map(str::to_owned),
+            command: None,
+        };
+        let Reply::Opened(id) = handle(view, cx, request) else {
+            panic!("expected the id of the opened session");
+        };
+        id
+    }
+
+    #[gpui::test]
+    fn list_reports_each_session_by_id_and_name(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let [session] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected one pane");
+        };
+
+        let Reply::Sessions(sessions) = handle(&view, cx, Request::List) else {
+            panic!("expected a session list");
+        };
+
+        let listed: Vec<(SessionId, &str)> = sessions
+            .iter()
+            .map(|summary| (summary.id, summary.name.as_str()))
+            .collect();
+        assert_eq!(listed, [(session, "sh")]);
+    }
+
+    #[gpui::test]
+    fn open_adds_a_background_tab_in_the_given_directory(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let before = view.read_with(cx, |this, _| (selected_index(this), focused(this)));
+
+        let opened = open_in_background(&view, cx, Some("/usr/bin"));
+
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                this.tabs.entries().len(),
+                selected_index(this),
+                focused(this)
+            )),
+            (2, before.0, before.1)
+        );
+        wait_until(&view, cx, |this| shows(this, opened, "READY>"));
+        assert_eq!(
+            handle(
+                &view,
+                cx,
+                Request::Send {
+                    id: opened,
+                    text: "pwd".to_owned(),
+                },
+            ),
+            Reply::Done
+        );
+        wait_until(&view, cx, |this| shows(this, opened, "/usr/bin"));
+    }
+
+    #[gpui::test]
+    fn open_in_a_missing_directory_is_an_error(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+
+        let reply = handle(
+            &view,
+            cx,
+            Request::Open {
+                cwd: Some("/nonexistent/trestle-test-directory".to_owned()),
+                command: None,
+            },
+        );
+
+        assert!(matches!(reply, Reply::Error(_)));
+        assert_eq!(view.read_with(cx, |this, _| this.tabs.entries().len()), 1);
+    }
+
+    #[gpui::test]
+    fn send_types_the_text_and_enter_into_that_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let opened = open_in_background(&view, cx, None);
+        wait_until(&view, cx, |this| shows(this, opened, "READY>"));
+
+        let reply = handle(
+            &view,
+            cx,
+            Request::Send {
+                id: opened,
+                text: "echo SENT$((40+2))".to_owned(),
+            },
+        );
+
+        assert_eq!(reply, Reply::Done);
+        wait_until(&view, cx, |this| shows(this, opened, "SENT42"));
+    }
+
+    #[gpui::test]
+    fn send_to_a_finished_session_is_an_error(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let opened = open_in_background(&view, cx, None);
+        wait_until(&view, cx, |this| shows(this, opened, "READY>"));
+        assert_eq!(
+            handle(
+                &view,
+                cx,
+                Request::Send {
+                    id: opened,
+                    text: "exit".to_owned(),
+                },
+            ),
+            Reply::Done
+        );
+        wait_until(&view, cx, |this| {
+            this.sessions
+                .get(opened)
+                .is_some_and(|session| session.status() == Status::Finished)
+        });
+
+        let reply = handle(
+            &view,
+            cx,
+            Request::Send {
+                id: opened,
+                text: "echo LATE".to_owned(),
+            },
+        );
+
+        assert!(matches!(reply, Reply::Error(_)));
+        assert!(!view.read_with(cx, |this, _| shows(this, opened, "LATE")));
+    }
+
+    #[gpui::test]
+    fn requests_for_an_unknown_id_are_errors(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let unknown = SessionId::new(999);
+
+        let send = handle(
+            &view,
+            cx,
+            Request::Send {
+                id: unknown,
+                text: "echo".to_owned(),
+            },
+        );
+        let close = handle(&view, cx, Request::Close { id: unknown });
+
+        assert!(matches!(send, Reply::Error(_)));
+        assert!(matches!(close, Reply::Error(_)));
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            1
+        );
+    }
+
+    #[gpui::test]
+    fn close_removes_only_that_pane_from_a_split_tab(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let [left, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+
+        assert_eq!(handle(&view, cx, Request::Close { id: right }), Reply::Done);
+
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                panes(this),
+                focused(this),
+                this.sessions.entries().len()
+            )),
+            (vec![left], Some(left), 1)
+        );
+    }
+
+    #[gpui::test]
+    fn close_removes_a_background_tab_and_keeps_the_selection(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let opened = open_in_background(&view, cx, None);
+
+        assert_eq!(
+            handle(&view, cx, Request::Close { id: opened }),
+            Reply::Done
+        );
+
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                this.tabs.entries().len(),
+                selected_index(this),
+                this.sessions.get(opened).is_none()
+            )),
+            (1, Some(0), true)
+        );
+    }
+
+    #[gpui::test]
+    fn closing_the_last_session_empties_the_window(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let [session] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected one pane");
+        };
+
+        assert_eq!(
+            handle(&view, cx, Request::Close { id: session }),
+            Reply::Done
+        );
+
+        assert!(view.read_with(cx, |this, _| {
+            this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
+        }));
+    }
+
+    #[gpui::test]
+    fn each_session_is_given_its_id_in_the_environment(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d");
+        let ids: Vec<SessionId> = view.read_with(cx, |this, _| {
+            this.sessions
+                .entries()
+                .iter()
+                .map(|entry| entry.id())
+                .collect()
+        });
+        assert_eq!(ids.len(), 3);
+
+        for id in ids {
+            wait_until(&view, cx, |this| shows(this, id, "READY>"));
+            let reply = handle(
+                &view,
+                cx,
+                Request::Send {
+                    id,
+                    text: "echo ID=$TRESTLE_SESSION_ID".to_owned(),
+                },
+            );
+            assert_eq!(reply, Reply::Done);
+            wait_until(&view, cx, |this| shows(this, id, &format!("ID={id}")));
+        }
+    }
+
+    struct TestSocketDir(PathBuf);
+
+    impl TestSocketDir {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let dir = PathBuf::from(format!(
+                "/tmp/trestle-app-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            Self(dir)
+        }
+
+        fn socket(&self) -> PathBuf {
+            self.0.join("trestle.sock")
+        }
+    }
+
+    impl Drop for TestSocketDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn send_over_socket(socket: &Path, request: &Request) -> Reply {
+        let mut stream = UnixStream::connect(socket).expect("connect to the control socket");
+        stream
+            .write_all(&request.to_frame().expect("encode the request"))
+            .expect("send the request");
+        let mut prefix = [0; 4];
+        stream
+            .read_exact(&mut prefix)
+            .expect("read the reply length");
+        let mut body = vec![0; frame_body_len(prefix).expect("reply length within the limit")];
+        stream.read_exact(&mut body).expect("read the reply");
+        Reply::from_body(&body).expect("decode the reply")
+    }
+
+    #[gpui::test]
+    fn a_client_on_the_control_socket_gets_the_reply_for_a_request_the_window_handled(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = TestSocketDir::new();
+        let socket = dir.socket();
+        let (_control, requests) = ControlServer::start(&socket).expect("start the control server");
+        let (view, cx) = open_window_with(cx, requests);
+        let first = view.read_with(cx, |this, _| panes(this));
+        let client = thread::spawn(move || send_over_socket(&socket, &Request::List));
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !client.is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "the control socket got no reply within 5 seconds"
+            );
+            thread::sleep(Duration::from_millis(5));
+            cx.executor().advance_clock(REFRESH_INTERVAL);
+            cx.run_until_parked();
+        }
+
+        let Reply::Sessions(sessions) = client.join().expect("client thread") else {
+            panic!("expected a session list");
+        };
+        let listed: Vec<SessionId> = sessions.iter().map(|summary| summary.id).collect();
+        assert_eq!(listed, first);
     }
 }

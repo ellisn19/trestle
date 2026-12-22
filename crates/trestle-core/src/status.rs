@@ -1,3 +1,4 @@
+use std::fmt;
 use std::time::{Duration, Instant};
 
 const QUIET_TIME: Duration = Duration::from_secs(1);
@@ -8,6 +9,24 @@ pub enum Status {
     Running,
     WaitingForInput,
     Finished,
+}
+
+impl Status {
+    pub fn from_label(label: &str) -> Option<Self> {
+        [Status::Running, Status::WaitingForInput, Status::Finished]
+            .into_iter()
+            .find(|status| status.to_string() == label)
+    }
+}
+
+impl fmt::Display for Status {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Status::Running => "running",
+            Status::WaitingForInput => "waiting for input",
+            Status::Finished => "finished",
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -90,6 +109,26 @@ mod tests {
         tracker.update(start + millis(1000), SILENT_AT_PROMPT);
         assert_eq!(tracker.status(), Status::WaitingForInput);
         tracker
+    }
+
+    #[test]
+    fn every_status_prints_a_label_that_reads_back_as_itself() {
+        for status in [Status::Running, Status::WaitingForInput, Status::Finished] {
+            assert_eq!(Status::from_label(&status.to_string()), Some(status));
+        }
+    }
+
+    #[test]
+    fn status_labels_are_the_words_listed_to_the_user() {
+        assert_eq!(Status::Running.to_string(), "running");
+        assert_eq!(Status::WaitingForInput.to_string(), "waiting for input");
+        assert_eq!(Status::Finished.to_string(), "finished");
+    }
+
+    #[test]
+    fn an_unknown_label_is_not_a_status() {
+        assert_eq!(Status::from_label("exited"), None);
+        assert_eq!(Status::from_label(""), None);
     }
 
     #[test]

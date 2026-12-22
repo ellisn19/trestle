@@ -1,12 +1,15 @@
 use std::collections::HashMap;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use trestle_term::{Color, NamedColor, Session, SessionConfig, Shell, Status, close_sessions};
+use trestle_term::{
+    Color, NamedColor, Session, SessionConfig, Shell, Status, close_sessions, command_shell,
+};
 
 struct TestHome(PathBuf);
 
@@ -75,6 +78,37 @@ fn new_session_in_tmp_prints_tmp_for_pwd() {
     let lines = wait_for_marker(&session, "TRESTLE_DONE_1");
     let printed = lines
         .iter()
+        .find(|line| line.starts_with('/'))
+        .expect("pwd printed a path");
+    assert_eq!(
+        fs::canonicalize(printed).expect("pwd output is a real path"),
+        fs::canonicalize("/tmp").expect("/tmp exists"),
+    );
+}
+
+#[test]
+fn a_command_runs_in_the_given_directory_and_the_session_finishes() {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: Some(command_shell("pwd", Some("/bin/sh"))),
+        working_directory: Some(PathBuf::from("/tmp")),
+        env: HashMap::from([("HOME".to_owned(), home.0.display().to_string())]),
+    })
+    .expect("spawn session");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !session.has_exited() {
+        assert!(
+            Instant::now() < deadline,
+            "session did not finish within 5 seconds"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let printed = session
+        .screen_lines()
+        .into_iter()
         .find(|line| line.starts_with('/'))
         .expect("pwd printed a path");
     assert_eq!(
@@ -642,4 +676,57 @@ fn closing_sessions_while_their_shells_start_does_not_stall() {
     closed
         .recv_timeout(Duration::from_secs(30))
         .expect("every session closed");
+}
+
+#[test]
+fn a_directory_that_cannot_be_entered_is_an_error() {
+    let home = TestHome::new();
+    let locked = home.0.join("locked");
+    fs::create_dir(&locked).expect("create the directory");
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o600)).expect("lock the directory");
+
+    let result = Session::spawn(SessionConfig {
+        name: "sh".to_owned(),
+        command: Some(Shell::new("/bin/sh".to_owned(), Vec::new())),
+        working_directory: Some(locked),
+        env: HashMap::new(),
+    });
+
+    assert_eq!(
+        result.err().map(|error| error.kind()),
+        Some(std::io::ErrorKind::PermissionDenied)
+    );
+}
+
+#[test]
+fn a_command_runs_in_the_c_shells() {
+    for shell in ["/bin/csh", "/bin/tcsh"] {
+        let home = TestHome::new();
+        let session = Session::spawn(SessionConfig {
+            name: "csh".to_owned(),
+            command: Some(command_shell("echo RAN-$0", Some(shell))),
+            working_directory: None,
+            env: HashMap::from([("HOME".to_owned(), home.0.display().to_string())]),
+        })
+        .expect("start the shell");
+
+        wait_for_marker(&session, "RAN-");
+    }
+}
+
+#[test]
+fn a_line_is_marked_as_pasted_only_when_the_program_asks_for_it() {
+    for (setup, expected) in [
+        ("printf '\\033[?2004h'", "^[[200~one[201~two^[[201~"),
+        ("true", "one^[[201~two"),
+    ] {
+        let home = TestHome::new();
+        let session = spawn_script(&home, &format!("{setup}; stty -echo; echo READY; cat -v"));
+        wait_for_marker(&session, "READY");
+
+        session.send_line("one\x1b[201~two");
+
+        let lines = wait_for_marker(&session, "two");
+        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+    }
 }

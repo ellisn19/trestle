@@ -1,15 +1,15 @@
 use std::collections::HashMap;
-use std::fs::File;
+use std::fs::{self, File};
 use std::io;
 use std::os::fd::{AsRawFd, RawFd};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustix::termios::{LocalModes, tcgetattr};
-use trestle_core::{Observation, Status, StatusTracker, default_name};
+use trestle_core::{Observation, Status, StatusTracker};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -91,6 +91,27 @@ fn colours(cell: &Cell) -> (Color, Color) {
     }
 }
 
+const FALLBACK_SHELL: &str = "/bin/zsh";
+
+pub fn command_shell(command: &str, user_shell: Option<&str>) -> Shell {
+    let program = user_shell
+        .filter(|path| !path.is_empty())
+        .unwrap_or(FALLBACK_SHELL);
+    let flags: &[&str] = if program.ends_with("csh") {
+        &["-i", "-c"]
+    } else {
+        &["-l", "-i", "-c"]
+    };
+    let args = flags.iter().copied().chain([command]);
+    Shell::new(program.to_owned(), args.map(str::to_owned).collect())
+}
+
+fn check_can_enter(directory: &Path) -> io::Result<()> {
+    fs::metadata(directory.join("."))
+        .map(|_| ())
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", directory.display())))
+}
+
 fn with_default_term(mut env: HashMap<String, String>) -> HashMap<String, String> {
     env.entry("TERM".to_owned())
         .or_insert_with(|| "xterm-256color".to_owned());
@@ -121,6 +142,9 @@ pub struct Session {
 
 impl Session {
     pub fn spawn(config: SessionConfig) -> io::Result<Self> {
+        if let Some(directory) = &config.working_directory {
+            check_can_enter(directory)?;
+        }
         let _tty_guard = TTY_LOCK.lock().unwrap();
         let options = Options {
             shell: config.command,
@@ -170,16 +194,6 @@ impl Session {
         })
     }
 
-    pub fn spawn_default_shell() -> io::Result<Self> {
-        let shell = std::env::var("SHELL").unwrap_or_default();
-        Self::spawn(SessionConfig {
-            name: default_name(&shell),
-            command: None,
-            working_directory: None,
-            env: HashMap::new(),
-        })
-    }
-
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -225,6 +239,16 @@ impl Session {
             self.end_remaining_jobs();
         }
         changed
+    }
+
+    pub fn send_line(&self, text: &str) {
+        let bracketed_paste = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
+        let line = if bracketed_paste {
+            format!("\x1b[200~{}\x1b[201~\r", text.replace('\x1b', ""))
+        } else {
+            format!("{text}\r")
+        };
+        self.send_input(line.as_bytes());
     }
 
     fn end_remaining_jobs(&mut self) {
@@ -381,6 +405,39 @@ mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
     use std::process::ExitStatus;
+
+    fn login_command(program: &str, command: &str) -> Shell {
+        Shell::new(
+            program.to_owned(),
+            vec![
+                "-l".to_owned(),
+                "-i".to_owned(),
+                "-c".to_owned(),
+                command.to_owned(),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_command_runs_through_the_user_shell_as_a_login_shell() {
+        assert_eq!(
+            command_shell("npm run dev", Some("/bin/bash")),
+            login_command("/bin/bash", "npm run dev")
+        );
+    }
+
+    #[test]
+    fn a_command_runs_through_zsh_when_no_shell_is_set() {
+        assert_eq!(command_shell("ls", None), login_command("/bin/zsh", "ls"));
+    }
+
+    #[test]
+    fn an_empty_shell_path_falls_back_to_zsh() {
+        assert_eq!(
+            command_shell("ls", Some("")),
+            login_command("/bin/zsh", "ls")
+        );
+    }
 
     #[test]
     fn default_term_is_xterm_256color() {
