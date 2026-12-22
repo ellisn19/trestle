@@ -8,6 +8,8 @@ description = "Trestle GUI: native macOS window built with GPUI."
 [dependencies]
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
+objc2 = "=0.6.5"
+raw-window-handle = "=0.6.2"
 trestle-term = { path = "../trestle-term" }
 
 [dev-dependencies]

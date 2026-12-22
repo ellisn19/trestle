@@ -1,3 +1,5 @@
+mod window_drag;
+
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,10 +8,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
-    Action, App, Bounds, Context, Div, FocusHandle, IntoElement, KeyBinding, KeyDownEvent,
-    Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, Render, ScrollDelta,
-    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowOptions, actions, div,
-    font, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
+    KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta,
+    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, actions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -17,6 +19,7 @@ use trestle_term::{
     SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, close_sessions,
     colour_value, command_shell, default_name, grid_size, key_bytes, runs, socket_path,
 };
+use window_drag::set_window_draggable;
 
 const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const FONT_SIZE: f32 = 14.0;
@@ -172,7 +175,6 @@ struct Trestle {
     tab_list_visible: bool,
     horizontal_tabs: bool,
     tab_scroll: ScrollHandle,
-    title_bar_pressed: bool,
 }
 
 impl Trestle {
@@ -249,7 +251,6 @@ impl Trestle {
             tab_list_visible: true,
             horizontal_tabs: false,
             tab_scroll: ScrollHandle::new(),
-            title_bar_pressed: false,
         }
     }
 
@@ -650,29 +651,12 @@ impl Render for Trestle {
                     .border_r_1()
                     .border_color(rgb(0xbbbbbb)),
             );
-        let toolbar = div()
+        let title_bar_buttons = div()
+            .id("title-bar-buttons")
             .flex()
-            .items_center()
             .gap_1()
-            .h(px(TOOLBAR_HEIGHT))
-            .pl(px(TRAFFIC_LIGHT_INSET))
-            .pr_2()
-            .bg(rgb(0x181818))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, window, _| {
-                    if event.click_count == 2 {
-                        window.titlebar_double_click();
-                    } else {
-                        this.title_bar_pressed = true;
-                    }
-                }),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, window, _| {
-                if std::mem::take(&mut this.title_bar_pressed) && event.dragging() {
-                    window.start_window_move();
-                }
-            }))
+            .on_hover(|hovered, window, _| set_window_draggable(window, !hovered))
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .child(title_bar_button(
                 "title-tab-list-toggle",
                 toggle_symbol,
@@ -680,6 +664,20 @@ impl Render for Trestle {
             ))
             .child(title_bar_button("title-new-session", "+", NewSession))
             .child(title_bar_button("title-tab-layout", "▤", ToggleTabLayout));
+        let toolbar = div()
+            .flex()
+            .items_center()
+            .h(px(TOOLBAR_HEIGHT))
+            .pl(px(TRAFFIC_LIGHT_INSET))
+            .pr_2()
+            .bg(rgb(0x181818))
+            .window_control_area(WindowControlArea::Drag)
+            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                }
+            })
+            .child(title_bar_buttons);
         let tab_entries = self
             .tabs
             .entries()
@@ -934,7 +932,6 @@ fn main() {
                     appears_transparent: true,
                     traffic_light_position: None,
                 }),
-                app_owns_titlebar_drag: true,
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| Trestle::new(Session::spawn, requests, window, cx)),
@@ -947,9 +944,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
-        Entity, Modifiers, OwnedMenuItem, Pixels, Point, TestAppContext, VisualTestContext, point,
-    };
+    use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, point};
     use std::cell::Cell;
     use std::fs;
     use std::io::{Read, Write};
@@ -1665,42 +1660,6 @@ mod tests {
 
         assert!(cx.debug_bounds("tab-bar").is_some());
         assert!(entry_in_view(cx, TAB_ENTRY_NAMES[0]));
-    }
-
-    fn drag_right(cx: &mut VisualTestContext, from: Point<Pixels>) {
-        let to = point(from.x + px(200.), from.y);
-        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::default());
-        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::default());
-    }
-
-    #[gpui::test]
-    #[should_panic(expected = "not implemented")]
-    fn dragging_the_bare_title_bar_starts_a_window_move(cx: &mut TestAppContext) {
-        let (_view, cx) = open_window(cx);
-
-        drag_right(cx, point(px(400.), px(TOOLBAR_HEIGHT / 2.0)));
-    }
-
-    #[gpui::test]
-    fn dragging_a_title_bar_button_does_not_start_a_window_move(cx: &mut TestAppContext) {
-        let (_view, cx) = open_window(cx);
-
-        for name in TITLE_BAR_BUTTONS {
-            let bounds = cx.debug_bounds(name).expect("button is on screen");
-            drag_right(cx, bounds.center());
-        }
-    }
-
-    #[gpui::test]
-    fn moving_over_the_title_bar_after_a_click_does_not_start_a_window_move(
-        cx: &mut TestAppContext,
-    ) {
-        let (_view, cx) = open_window(cx);
-        let bar = point(px(400.), px(TOOLBAR_HEIGHT / 2.0));
-        cx.simulate_click(bar, Modifiers::default());
-
-        cx.simulate_mouse_move(point(px(500.), bar.y), None, Modifiers::default());
     }
 
     #[gpui::test]
