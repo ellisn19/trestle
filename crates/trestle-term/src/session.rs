@@ -8,7 +8,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustix::termios::{LocalModes, tcgetattr};
-use trestle_core::{Observation, SessionId, SessionList, Status, StatusTracker, default_name};
+use trestle_core::{Observation, Status, StatusTracker, default_name};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -305,19 +305,6 @@ impl Session {
         });
         Some(waiter)
     }
-}
-
-pub fn remove_exited(sessions: &mut SessionList<Session>) -> Vec<SessionId> {
-    let exited: Vec<SessionId> = sessions
-        .entries()
-        .iter()
-        .filter(|entry| entry.value().has_exited())
-        .map(|entry| entry.id())
-        .collect();
-    for id in &exited {
-        sessions.close(*id);
-    }
-    exited
 }
 
 impl Drop for Session {
