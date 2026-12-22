@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::io;
 use std::time::Duration;
 
 use gpui::{
@@ -17,6 +18,7 @@ const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
+const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 
 fn status_marker(status: Status) -> (&'static str, u32) {
     match status {
@@ -77,6 +79,7 @@ struct FocusPane {
 }
 
 struct Trestle {
+    start_session: fn() -> io::Result<Session>,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     pane_sizes: HashMap<SessionId, (usize, usize)>,
@@ -87,6 +90,50 @@ struct Trestle {
 }
 
 impl Trestle {
+    fn new(
+        start_session: fn() -> io::Result<Session>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(REFRESH_INTERVAL).await;
+                let alive = this.update(cx, |this: &mut Trestle, cx| {
+                    if this.refresh_sessions() {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        let session = start_session().expect("start a terminal session");
+        let name = session.name().to_owned();
+        let mut sessions = SessionList::new();
+        let id = sessions.add(name.clone(), session);
+        let mut tabs = SessionList::new();
+        tabs.add(name, PaneTree::new(id));
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
+        let weak_view = cx.weak_entity();
+        window.on_window_should_close(cx, move |_window, cx| {
+            let _ = weak_view.update(cx, |this: &mut Trestle, _| this.close_all());
+            true
+        });
+        Self {
+            start_session,
+            sessions,
+            tabs,
+            pane_sizes: HashMap::new(),
+            grid: (0, 0),
+            focus_handle,
+            scroll_remainder: 0.0,
+            sidebar_visible: true,
+        }
+    }
+
     fn selected_tab(&self) -> Option<&PaneTree> {
         self.tabs.selected().map(|entry| entry.value())
     }
@@ -119,7 +166,7 @@ impl Trestle {
     }
 
     fn spawn_session(&mut self) -> Option<(SessionId, String)> {
-        match Session::spawn_default_shell() {
+        match (self.start_session)() {
             Ok(session) => {
                 let name = session.name().to_owned();
                 let id = self.sessions.add(name.clone(), session);
@@ -484,6 +531,51 @@ impl Render for Trestle {
     }
 }
 
+fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-t", NewSession, None),
+        KeyBinding::new("cmd-w", CloseSession, None),
+        KeyBinding::new("cmd-d", SplitVertical, None),
+        KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
+        KeyBinding::new(
+            "cmd-alt-left",
+            FocusPane {
+                direction: Direction::Left,
+            },
+            None,
+        ),
+        KeyBinding::new(
+            "cmd-alt-right",
+            FocusPane {
+                direction: Direction::Right,
+            },
+            None,
+        ),
+        KeyBinding::new(
+            "cmd-alt-up",
+            FocusPane {
+                direction: Direction::Up,
+            },
+            None,
+        ),
+        KeyBinding::new(
+            "cmd-alt-down",
+            FocusPane {
+                direction: Direction::Down,
+            },
+            None,
+        ),
+    ]);
+    cx.bind_keys(
+        [
+            "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectSession { index }, None)),
+    );
+}
+
 fn main() {
     application().run(|cx: &mut App| {
         cx.on_window_closed(|cx, _| {
@@ -492,48 +584,7 @@ fn main() {
             }
         })
         .detach();
-        cx.bind_keys([
-            KeyBinding::new("cmd-t", NewSession, None),
-            KeyBinding::new("cmd-w", CloseSession, None),
-            KeyBinding::new("cmd-d", SplitVertical, None),
-            KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
-            KeyBinding::new(
-                "cmd-alt-left",
-                FocusPane {
-                    direction: Direction::Left,
-                },
-                None,
-            ),
-            KeyBinding::new(
-                "cmd-alt-right",
-                FocusPane {
-                    direction: Direction::Right,
-                },
-                None,
-            ),
-            KeyBinding::new(
-                "cmd-alt-up",
-                FocusPane {
-                    direction: Direction::Up,
-                },
-                None,
-            ),
-            KeyBinding::new(
-                "cmd-alt-down",
-                FocusPane {
-                    direction: Direction::Down,
-                },
-                None,
-            ),
-        ]);
-        cx.bind_keys(
-            [
-                "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
-            ]
-            .into_iter()
-            .enumerate()
-            .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectSession { index }, None)),
-        );
+        bind_keys(cx);
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
@@ -545,49 +596,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| {
-                let view = cx.new(|cx| {
-                    cx.spawn(async move |this, cx| {
-                        loop {
-                            cx.background_executor()
-                                .timer(Duration::from_millis(16))
-                                .await;
-                            let alive = this.update(cx, |this: &mut Trestle, cx| {
-                                if this.refresh_sessions() {
-                                    cx.notify();
-                                }
-                            });
-                            if alive.is_err() {
-                                break;
-                            }
-                        }
-                    })
-                    .detach();
-                    let session = Session::spawn_default_shell().expect("start a terminal session");
-                    let name = session.name().to_owned();
-                    let mut sessions = SessionList::new();
-                    let id = sessions.add(name.clone(), session);
-                    let mut tabs = SessionList::new();
-                    tabs.add(name, PaneTree::new(id));
-                    Trestle {
-                        sessions,
-                        tabs,
-                        pane_sizes: HashMap::new(),
-                        grid: (0, 0),
-                        focus_handle: cx.focus_handle(),
-                        scroll_remainder: 0.0,
-                        sidebar_visible: true,
-                    }
-                });
-                let focus_handle = view.read(cx).focus_handle.clone();
-                window.focus(&focus_handle, cx);
-                let weak_view = view.downgrade();
-                window.on_window_should_close(cx, move |_window, cx| {
-                    let _ = weak_view.update(cx, |this: &mut Trestle, _| this.close_all());
-                    true
-                });
-                view
-            },
+            |window, cx| cx.new(|cx| Trestle::new(Session::spawn_default_shell, window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -597,7 +606,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::Modifiers;
+    use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
+    use std::thread;
+    use std::time::Instant;
+    use trestle_term::{SessionConfig, Shell};
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke {
@@ -668,5 +680,242 @@ mod tests {
             },
         );
         assert_eq!(key_from_keystroke(&stroke), None);
+    }
+
+    fn start_test_shell() -> io::Result<Session> {
+        Session::spawn(SessionConfig {
+            name: "sh".to_owned(),
+            command: Some(Shell::new(
+                "/usr/bin/env".to_owned(),
+                [
+                    "-i",
+                    "HOME=/var/empty",
+                    "LC_ALL=C",
+                    "PATH=/usr/bin:/bin",
+                    "TERM=xterm-256color",
+                    "PS1=READY>",
+                    "/bin/sh",
+                ]
+                .map(str::to_owned)
+                .to_vec(),
+            )),
+            working_directory: None,
+            env: HashMap::new(),
+        })
+    }
+
+    fn open_window(cx: &mut TestAppContext) -> (Entity<Trestle>, &mut VisualTestContext) {
+        cx.update(bind_keys);
+        let (view, cx) =
+            cx.add_window_view(|window, cx| Trestle::new(start_test_shell, window, cx));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+        (view, cx)
+    }
+
+    fn wait_until(
+        view: &Entity<Trestle>,
+        cx: &mut VisualTestContext,
+        condition: impl Fn(&Trestle) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !view.read_with(cx, |this, _| condition(this)) {
+            if Instant::now() >= deadline {
+                let screens = view.read_with(cx, |this, _| {
+                    this.sessions
+                        .entries()
+                        .iter()
+                        .map(|entry| entry.value().screen_lines())
+                        .collect::<Vec<_>>()
+                });
+                panic!("condition not met within 5 seconds; screens: {screens:?}");
+            }
+            thread::sleep(Duration::from_millis(5));
+            cx.executor().advance_clock(REFRESH_INTERVAL);
+            cx.run_until_parked();
+        }
+    }
+
+    fn shows(this: &Trestle, session: SessionId, text: &str) -> bool {
+        this.sessions.get(session).is_some_and(|session| {
+            session
+                .screen_lines()
+                .iter()
+                .any(|line| line.contains(text))
+        })
+    }
+
+    fn type_line(cx: &mut VisualTestContext, text: &str) {
+        let window = cx.update(|window, _| window.window_handle());
+        for character in text.chars().map(String::from) {
+            cx.dispatch_keystroke(
+                window,
+                keystroke(&character, Some(&character), Modifiers::default()),
+            );
+        }
+        cx.simulate_keystrokes("enter");
+    }
+
+    fn click(cx: &mut VisualTestContext, x: f32, y: f32) {
+        cx.simulate_click(point(px(x), px(y)), Modifiers::default());
+    }
+
+    fn selected_index(this: &Trestle) -> Option<usize> {
+        let selected = this.tabs.selected()?.id();
+        this.tabs
+            .entries()
+            .iter()
+            .position(|entry| entry.id() == selected)
+    }
+
+    fn panes(this: &Trestle) -> Vec<SessionId> {
+        this.selected_tab()
+            .map(PaneTree::leaves)
+            .unwrap_or_default()
+    }
+
+    fn focused(this: &Trestle) -> Option<SessionId> {
+        this.selected_tab().map(PaneTree::focused)
+    }
+
+    #[gpui::test]
+    fn new_tabs_are_selected_and_can_be_switched_by_key_or_click(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(0));
+
+        cx.simulate_keystrokes("cmd-t");
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                this.tabs.entries().len(),
+                selected_index(this)
+            )),
+            (2, Some(1))
+        );
+
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(0));
+
+        let second_row = TOOLBAR_HEIGHT + 1.5 * (LINE_HEIGHT + 8.0);
+        click(cx, SIDEBAR_WIDTH / 2.0, second_row);
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(1));
+    }
+
+    #[gpui::test]
+    fn typed_text_goes_only_to_the_focused_pane(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let [left, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(right));
+        wait_until(&view, cx, |this| {
+            shows(this, left, "READY>") && shows(this, right, "READY>")
+        });
+
+        type_line(cx, "echo R$((40+2))");
+        wait_until(&view, cx, |this| shows(this, right, "R42"));
+        assert!(!view.read_with(cx, |this, _| shows(this, left, "R42")));
+
+        cx.simulate_keystrokes("cmd-alt-left");
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(left));
+        type_line(cx, "echo L$((40+3))");
+        wait_until(&view, cx, |this| shows(this, left, "L43"));
+        assert!(!view.read_with(cx, |this, _| shows(this, right, "L43")));
+    }
+
+    #[gpui::test]
+    fn clicking_a_pane_focuses_it(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-shift-d");
+        let [top, bottom] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+
+        click(cx, 400.0, 100.0);
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(top));
+        click(cx, 400.0, 500.0);
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(bottom));
+    }
+
+    #[gpui::test]
+    fn split_panes_share_the_grid_and_follow_window_size(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let (columns, rows) = view.read_with(cx, |this, _| this.grid);
+        cx.simulate_keystrokes("cmd-d");
+        let [left, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+        let widths = |this: &Trestle| (this.pane_sizes[&left], this.pane_sizes[&right]);
+        let (left_size, right_size) = view.read_with(cx, |this, _| widths(this));
+        assert_eq!(left_size.0 + right_size.0, columns);
+        assert_eq!((left_size.1, right_size.1), (rows, rows));
+
+        cx.simulate_resize(size(px(1200.), px(600.)));
+        cx.run_until_parked();
+        let (wide_left, wide_right) = view.read_with(cx, |this, _| widths(this));
+        assert!(wide_left.0 > left_size.0 && wide_right.0 > right_size.0);
+    }
+
+    #[gpui::test]
+    fn hiding_the_sidebar_gives_its_space_to_the_terminal(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let columns = view.read_with(cx, |this, _| this.grid.0);
+
+        click(cx, TRAFFIC_LIGHT_INSET + 12.0, TOOLBAR_HEIGHT / 2.0);
+        assert!(view.read_with(cx, |this, _| this.grid.0) > columns);
+
+        click(cx, TRAFFIC_LIGHT_INSET + 12.0, TOOLBAR_HEIGHT / 2.0);
+        assert_eq!(view.read_with(cx, |this, _| this.grid.0), columns);
+    }
+
+    #[gpui::test]
+    fn closing_removes_the_focused_pane_then_the_tab(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let first = view.read_with(cx, |this, _| panes(this));
+        cx.simulate_keystrokes("cmd-d");
+
+        cx.simulate_keystrokes("cmd-w");
+        assert_eq!(view.read_with(cx, |this, _| panes(this)), first);
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            1
+        );
+
+        cx.simulate_keystrokes("cmd-w");
+        assert!(view.read_with(cx, |this, _| {
+            this.tabs.entries().is_empty() && this.sessions.entries().is_empty()
+        }));
+    }
+
+    #[gpui::test]
+    fn a_background_tab_that_exits_stays_finished_until_closed(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t");
+        let [session] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected one pane");
+        };
+        wait_until(&view, cx, |this| shows(this, session, "READY>"));
+        type_line(cx, "sleep 0.2; exit");
+        cx.simulate_keystrokes("cmd-1");
+
+        wait_until(&view, cx, |this| {
+            this.sessions
+                .get(session)
+                .is_some_and(|session| session.status() == Status::Finished)
+        });
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                this.tabs.entries().len(),
+                selected_index(this)
+            )),
+            (2, Some(0))
+        );
+
+        cx.simulate_keystrokes("cmd-2 cmd-w");
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            1
+        );
+        assert!(view.read_with(cx, |this, _| this.sessions.get(session).is_none()));
     }
 }
