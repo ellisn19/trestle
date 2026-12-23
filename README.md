@@ -13,7 +13,7 @@ Trestle is a native macOS app that puts several terminal sessions in one window,
 
 ## Status
 
-Early development. Nothing is usable yet.
+Early development. The app and the `trestle` command work, but there is no packaged release yet, so you have to build them from source.
 
 ## Planned approach
 

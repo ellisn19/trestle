@@ -6,9 +6,9 @@ Scope for the first release (v0.1.0) is in SPEC.md. Check it before adding a fea
 
 ## Current state
 
-- The Cargo workspace scaffold exists with four crates. The app does not do anything useful yet.
+- The app runs shell sessions in one window, with a sidebar or a horizontal tab bar, split panes, and a status marker for each pane. The `trestle` command lists, opens, sends to, and closes sessions.
 - The PTY path is verified by a spike that lives outside the repo (see docs/decisions/0001-rust-alacritty-gpui.md).
-- trestle-app opens a single placeholder GPUI window. It needs full Xcode and the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) to build.
+- trestle-app needs full Xcode and the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) to build.
 
 ## Crates
 
@@ -37,7 +37,7 @@ There is no CI. Warnings fail the build, so fix clippy warnings rather than addi
 
 ## Versioning
 
-Every crate inherits `version = "0.0.0"` from `[workspace.package]` in the root Cargo.toml. Change the version in that one place only. Do not set a version in a crate's own Cargo.toml.
+Every crate inherits its `version` from `[workspace.package]` in the root Cargo.toml. Change the version in that one place only. Do not set a version in a crate's own Cargo.toml.
 
 The v0.1.0 name in SPEC.md is the scope name for the first release. It is not a separate version to track.
 
