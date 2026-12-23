@@ -152,7 +152,13 @@ actions!(
 
 #[derive(Clone, PartialEq, Debug, Action)]
 #[action(namespace = trestle, no_json)]
-struct SelectSession {
+struct SelectVerticalTab {
+    index: usize,
+}
+
+#[derive(Clone, PartialEq, Debug, Action)]
+#[action(namespace = trestle, no_json)]
+struct SelectTab {
     index: usize,
 }
 
@@ -260,6 +266,20 @@ impl Trestle {
     }
 
     fn select_tab(&mut self, index: usize) {
+        let session = self.selected_tab().and_then(|tree| {
+            let focused = tree.focused();
+            let pane = tree
+                .panes()
+                .into_iter()
+                .find(|pane| pane.selected() == focused)?;
+            pane.sessions().get(index).copied()
+        });
+        if let Some(session) = session {
+            self.focus_session(session);
+        }
+    }
+
+    fn select_vertical_tab(&mut self, index: usize) {
         if self.tabs.select(index) {
             self.reset_view();
         }
@@ -701,7 +721,7 @@ impl Render for Trestle {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
-                            this.select_tab(index);
+                            this.select_vertical_tab(index);
                             cx.notify();
                         }),
                     )
@@ -784,10 +804,16 @@ impl Render for Trestle {
                     this.close_tab(tab, cx);
                 }
             }))
-            .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
+            .on_action(cx.listener(|this, action: &SelectTab, _window, cx| {
                 this.select_tab(action.index);
                 cx.notify();
             }))
+            .on_action(
+                cx.listener(|this, action: &SelectVerticalTab, _window, cx| {
+                    this.select_vertical_tab(action.index);
+                    cx.notify();
+                }),
+            )
             .on_action(cx.listener(|this, _: &ToggleTabList, _window, cx| {
                 this.toggle_tab_list();
                 cx.notify();
@@ -893,7 +919,16 @@ fn bind_keys(cx: &mut App) {
         ]
         .into_iter()
         .enumerate()
-        .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectSession { index }, None)),
+        .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectVerticalTab { index }, None)),
+    );
+    cx.bind_keys(
+        [
+            "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
+            "ctrl-9",
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectTab { index }, None)),
     );
 }
 
@@ -1233,6 +1268,36 @@ mod tests {
             view.read_with(cx, |this, _| (panes(this), focused(this))),
             (vec![left, after[1][1]], Some(left))
         );
+    }
+
+    #[gpui::test]
+    fn ctrl_digits_select_tabs_in_the_focused_pane_and_do_not_reach_the_shell(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-d cmd-t cmd-n cmd-1");
+        let tabs = view.read_with(cx, |this, _| pane_tabs(this));
+        let (left, right) = (tabs[0][1], tabs[1][0]);
+        wait_until(&view, cx, |this| shows(this, right, "READY>"));
+
+        cx.simulate_keystrokes("ctrl-1");
+        assert_eq!(
+            view.read_with(cx, |this, _| (panes(this), focused(this))),
+            (vec![left, right], Some(right))
+        );
+        cx.simulate_keystrokes("ctrl-9");
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(right));
+        type_line(cx, "echo D$((40+2))");
+        wait_until(&view, cx, |this| shows(this, right, "D42"));
+        assert!(view.read_with(cx, |this, _| shows(this, right, "READY>echo D")));
+
+        cx.simulate_keystrokes("ctrl-2");
+        assert_eq!(
+            view.read_with(cx, |this, _| (panes(this), selected_index(this))),
+            (vec![left, tabs[1][1]], Some(0))
+        );
+        cx.simulate_keystrokes("cmd-2");
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(1));
     }
 
     #[gpui::test]
