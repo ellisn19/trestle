@@ -12,7 +12,7 @@ pub use alacritty_terminal::tty::Shell;
 pub use alacritty_terminal::vte::ansi::{Color, NamedColor};
 pub use session::{Session, SessionConfig, close_sessions, command_shell};
 pub use trestle_core::{
-    Direction, Pane, PaneCell, PaneMap, PaneTree, Rect, Reply, Request, SOCKET_ENV_VAR, SessionId,
-    SessionList, SessionSummary, Split, Status, TAB_ROWS, default_name, frame_body_len,
-    socket_path,
+    Direction, Junction, Pane, PaneCell, PaneMap, PaneTree, Rect, Reply, Request, SOCKET_ENV_VAR,
+    SessionId, SessionList, SessionSummary, Split, Status, TAB_ROWS, default_name, frame_body_len,
+    junctions, socket_path,
 };

@@ -1,4 +1,5 @@
 mod control;
+mod pane_junctions;
 mod pane_layout;
 mod pane_map;
 mod session;
@@ -10,6 +11,7 @@ pub use control::{
     MAX_BODY_LEN, ProtocolError, Reply, Request, SOCKET_ENV_VAR, SessionSummary, frame_body_len,
     socket_path,
 };
+pub use pane_junctions::{Junction, junctions};
 pub use pane_layout::{Direction, Pane, PaneTree, Rect, Split, TAB_ROWS};
 pub use pane_map::{PaneCell, PaneMap};
 pub use session::SessionId;
