@@ -7,6 +7,7 @@ pub const TEXT: u32 = 0xdddddd;
 pub const LINE: u32 = 0x454a7c;
 pub const ACCENT: u32 = 0x7b82d6;
 pub const HOVER: u32 = 0x2f3252;
+pub const SELECTED: u32 = 0x26283a;
 
 pub fn status_colour(status: Status) -> u32 {
     match status {

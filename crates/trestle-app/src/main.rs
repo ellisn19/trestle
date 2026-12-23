@@ -937,6 +937,7 @@ impl Render for Trestle {
             .map(|(index, entry)| {
                 div()
                     .debug_selector(move || format!("vertical-tab-{index}"))
+                    .relative()
                     .flex()
                     .flex_shrink_0()
                     .justify_between()
@@ -945,7 +946,16 @@ impl Render for Trestle {
                     .py_1()
                     .text_color(rgb(look::TEXT))
                     .when(selected_tab == Some(entry.id()), |row| {
-                        row.bg(rgb(0x3a3a3a))
+                        row.bg(rgb(look::SELECTED)).child(
+                            div()
+                                .debug_selector(move || format!("vertical-tab-bar-{index}"))
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w(px(BAR_THICKNESS))
+                                .h_full()
+                                .bg(rgb(look::ACCENT)),
+                        )
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1913,6 +1923,24 @@ mod tests {
             let row = cx.debug_bounds("vertical-tab-0").expect("the tab is drawn");
             assert_eq!(f32::from(row.size.height), LINE_HEIGHT + 8.0);
         }
+    }
+
+    #[gpui::test]
+    fn only_the_selected_sidebar_row_has_a_bar_on_its_left_edge(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-n");
+        assert!(cx.debug_bounds("vertical-tab-bar-0").is_none());
+        let bar = cx
+            .debug_bounds("vertical-tab-bar-1")
+            .expect("the selected row has a bar");
+        let row = cx.debug_bounds("vertical-tab-1").expect("the row is drawn");
+        assert_eq!(bar.origin, row.origin);
+        assert_eq!(bar.size, size(px(2.), row.size.height));
+
+        cx.simulate_keystrokes("cmd-1");
+
+        assert!(cx.debug_bounds("vertical-tab-bar-0").is_some());
+        assert!(cx.debug_bounds("vertical-tab-bar-1").is_none());
     }
 
     #[gpui::test]
