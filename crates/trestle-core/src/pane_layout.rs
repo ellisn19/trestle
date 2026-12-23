@@ -1,6 +1,8 @@
 use crate::SessionId;
 use crate::session_list::selected_after_removal;
 
+pub const TAB_ROWS: usize = 2;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split {
     Vertical,
@@ -52,6 +54,17 @@ pub struct Rect {
     pub row: usize,
     pub columns: usize,
     pub rows: usize,
+}
+
+impl Rect {
+    pub fn below_tabs(self) -> Self {
+        Self {
+            column: self.column,
+            row: self.row + TAB_ROWS,
+            columns: self.columns.max(1),
+            rows: self.rows.saturating_sub(TAB_ROWS).max(1),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -279,7 +292,7 @@ impl PaneTree {
         };
         match split {
             Split::Vertical => area.columns >= 2,
-            Split::Horizontal => area.rows >= 2,
+            Split::Horizontal => area.rows >= 2 * (TAB_ROWS + 1),
         }
     }
 
@@ -578,8 +591,31 @@ mod tests {
         let tree = PaneTree::new(id(1));
         assert!(!tree.can_split(Split::Vertical, 1, 24));
         assert!(tree.can_split(Split::Vertical, 2, 24));
-        assert!(!tree.can_split(Split::Horizontal, 80, 1));
-        assert!(tree.can_split(Split::Horizontal, 80, 2));
+        assert!(!tree.can_split(Split::Horizontal, 80, 5));
+        assert!(tree.can_split(Split::Horizontal, 80, 6));
+    }
+
+    #[test]
+    fn the_smallest_horizontal_split_leaves_each_pane_a_line_below_its_tabs() {
+        let mut tree = PaneTree::new(id(1));
+        tree.split(Split::Horizontal, id(2));
+        let below: Vec<Rect> = tree
+            .layout(80, 6)
+            .into_iter()
+            .map(|(_, area)| area.below_tabs())
+            .collect();
+        assert_eq!(below, [rect(0, 2, 80, 1), rect(0, 5, 80, 1)]);
+    }
+
+    #[test]
+    fn the_terminal_sits_below_the_two_rows_of_tabs() {
+        assert_eq!(rect(40, 12, 40, 12).below_tabs(), rect(40, 14, 40, 10));
+    }
+
+    #[test]
+    fn a_pane_squeezed_to_nothing_still_has_a_terminal_of_one_cell() {
+        assert_eq!(rect(3, 1, 0, 0).below_tabs(), rect(3, 3, 1, 1));
+        assert_eq!(rect(0, 0, 80, 2).below_tabs(), rect(0, 2, 80, 1));
     }
 
     fn tabs(tree: &PaneTree) -> Vec<(SessionId, Vec<SessionId>, SessionId)> {

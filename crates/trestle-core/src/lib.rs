@@ -9,7 +9,7 @@ pub use control::{
     MAX_BODY_LEN, ProtocolError, Reply, Request, SOCKET_ENV_VAR, SessionSummary, frame_body_len,
     socket_path,
 };
-pub use pane_layout::{Direction, Pane, PaneTree, Split};
+pub use pane_layout::{Direction, Pane, PaneTree, Rect, Split, TAB_ROWS};
 pub use session::SessionId;
 pub use session_list::{Entry, SessionList};
 pub use session_name::default_name;
