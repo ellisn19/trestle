@@ -1,3 +1,4 @@
+mod look;
 mod window_drag;
 
 use std::collections::HashMap;
@@ -15,6 +16,7 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
+use look::{outline_colour, status_colour};
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
     Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
@@ -99,7 +101,7 @@ fn pane_cell(cell: PaneCell) -> Div {
                 .debug_selector(move || name)
                 .text_size(px(8.))
                 .line_height(px(8.))
-                .text_color(rgb(0x181818))
+                .text_color(rgb(look::CHROME))
                 .child(count)
         }))
 }
@@ -135,8 +137,8 @@ fn title_bar_button(
         .flex_shrink_0()
         .size(px(24.))
         .rounded_sm()
-        .text_color(rgb(0xdddddd))
-        .hover(|style| style.bg(rgb(0x3a3a3a)))
+        .text_color(rgb(look::TEXT))
+        .hover(|style| style.bg(rgb(look::HOVER)))
         .on_mouse_down(
             MouseButton::Left,
             move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -145,14 +147,6 @@ fn title_bar_button(
             },
         )
         .child(symbol)
-}
-
-fn status_colour(status: Status) -> u32 {
-    match status {
-        Status::Running => 0x4caf50,
-        Status::WaitingForInput => 0xffb300,
-        Status::Finished => 0x9e9e9e,
-    }
 }
 
 fn id_label(session: SessionId) -> String {
@@ -709,8 +703,8 @@ impl Trestle {
                     .pl_1p5()
                     .pr_0p5()
                     .border_r_1()
-                    .border_color(rgb(0x2c2c2c))
-                    .text_color(rgb(0xdddddd))
+                    .border_color(rgb(look::DIVIDER))
+                    .text_color(rgb(look::TEXT))
                     .when(session == selected, |tab| tab.bg(rgb(0x3a3a3a)))
                     .debug_selector(move || format!("pane-{pane_id}-tab-{index}"))
                     .on_mouse_down(
@@ -726,7 +720,7 @@ impl Trestle {
                             .debug_selector(move || format!("pane-{pane_id}-tab-id-{index}"))
                             .flex_shrink_0()
                             .text_size(px(10.))
-                            .text_color(rgb(0x9e9e9e))
+                            .text_color(rgb(look::ACCENT))
                             .child(id_label(session)),
                     )
                     .child(
@@ -756,7 +750,7 @@ impl Trestle {
                                     .justify_center()
                                     .size(px(16.))
                                     .rounded_sm()
-                                    .hover(|style| style.bg(rgb(0x5a5a5a)))
+                                    .hover(|style| style.bg(rgb(look::HOVER)))
                                     .debug_selector(move || {
                                         format!("pane-{pane_id}-close-tab-{index}")
                                     })
@@ -780,8 +774,8 @@ impl Trestle {
             .flex_shrink_0()
             .size(px(20.))
             .rounded_sm()
-            .text_color(rgb(0xdddddd))
-            .hover(|style| style.bg(rgb(0x3a3a3a)))
+            .text_color(rgb(look::TEXT))
+            .hover(|style| style.bg(rgb(look::HOVER)))
             .debug_selector(move || format!("pane-{pane_id}-new-tab"))
             .on_mouse_down(
                 MouseButton::Left,
@@ -800,7 +794,7 @@ impl Trestle {
             .w_full()
             .h(px(TAB_HEIGHT))
             .text_size(px(TAB_FONT_SIZE))
-            .bg(rgb(0x181818))
+            .bg(rgb(look::CHROME))
             .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
@@ -907,7 +901,7 @@ impl Render for Trestle {
                 .h(px(rect.rows as f32 * LINE_HEIGHT))
                 .overflow_hidden()
                 .border_1()
-                .border_color(rgb(if focused { 0x5a5a5a } else { 0x202020 }))
+                .border_color(rgb(outline_colour(focused)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
@@ -933,7 +927,7 @@ impl Render for Trestle {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .text_color(rgb(0xdddddd))
+                    .text_color(rgb(look::TEXT))
                     .when(selected_tab == Some(entry.id()), |row| {
                         row.bg(rgb(0x3a3a3a))
                     })
@@ -951,7 +945,7 @@ impl Render for Trestle {
             .debug_selector(|| "sidebar-panel".into())
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .bg(rgb(0x181818))
+            .bg(rgb(look::CHROME))
             .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
@@ -1003,7 +997,7 @@ impl Render for Trestle {
             .h(px(TOOLBAR_HEIGHT))
             .pl(px(TRAFFIC_LIGHT_INSET))
             .pr_2()
-            .bg(rgb(0x181818))
+            .bg(rgb(look::CHROME))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                 if event.click_count == 2 {
@@ -1086,7 +1080,7 @@ impl Render for Trestle {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(0x202020))
+            .bg(rgb(look::SURFACE))
             .font_family("Menlo")
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
