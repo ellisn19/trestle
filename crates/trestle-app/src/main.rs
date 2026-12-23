@@ -1,5 +1,6 @@
 mod drawing;
 mod look;
+mod spotify;
 mod system_stats;
 mod window_drag;
 
@@ -23,6 +24,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use look::{bar_colour, outline_colour, status_colour};
+use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
@@ -1270,7 +1272,8 @@ fn main() {
         .detach();
         bind_keys(cx);
         set_up_menu(cx);
-        let (_, tracks) = channel();
+        let (player, tracks) = channel();
+        cx.set_global(SpotifyListener::start(player));
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {

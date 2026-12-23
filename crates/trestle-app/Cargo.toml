@@ -9,6 +9,8 @@ description = "Trestle GUI: native macOS window built with GPUI."
 gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 objc2 = "=0.6.5"
+objc2-app-kit = { version = "=0.3.2", default-features = false, features = ["std", "NSRunningApplication", "NSWorkspace"] }
+objc2-foundation = { version = "=0.3.2", default-features = false, features = ["std", "NSDictionary", "NSDistributedNotificationCenter", "NSNotification", "NSString"] }
 raw-window-handle = "=0.6.2"
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 trestle-term = { path = "../trestle-term" }
