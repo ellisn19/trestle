@@ -1,5 +1,6 @@
 mod control;
 mod pane_layout;
+mod pane_map;
 mod session;
 mod session_list;
 mod session_name;
@@ -10,6 +11,7 @@ pub use control::{
     socket_path,
 };
 pub use pane_layout::{Direction, Pane, PaneTree, Rect, Split, TAB_ROWS};
+pub use pane_map::{PaneCell, PaneMap};
 pub use session::SessionId;
 pub use session_list::{Entry, SessionList};
 pub use session_name::default_name;

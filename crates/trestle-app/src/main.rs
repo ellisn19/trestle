@@ -9,15 +9,17 @@ use std::time::Duration;
 
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
-    KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta,
-    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions, actions, div, font, prelude::*, px, rgb, size,
+    KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
+    Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb,
+    size,
 };
 use gpui_platform::application;
 use trestle_term::{
-    ControlServer, Direction, Key, Pane, PaneTree, Pending, Rect, Reply, Request, SOCKET_ENV_VAR,
-    Session, SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, close_sessions,
-    colour_value, command_shell, default_name, grid_size, key_bytes, runs, socket_path,
+    ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
+    Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
+    Status, close_sessions, colour_value, command_shell, default_name, grid_size, key_bytes, runs,
+    socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -25,11 +27,15 @@ const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
-const SIDEBAR_MARKERS_MAX_WIDTH: f32 = 96.0;
+const PANE_MAP_SIZE: (usize, usize) = (28, 18);
+const SMALLEST_PANE_CELL: (usize, usize) = (6, 8);
+const SINGLE_CELL_WIDTH: usize = 12;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const TAB_MAX_WIDTH: f32 = 160.0;
 const TAB_HEIGHT: f32 = 28.0;
 const TAB_FONT_SIZE: f32 = 12.0;
+const DIAL_SIZE: f32 = 10.0;
+const DIAL_STROKE: f32 = 1.5;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -43,28 +49,77 @@ fn terminal_cell_width(cx: &App) -> f32 {
     )
 }
 
-fn tab_contents(name: &str, tree: &PaneTree, sessions: &SessionList<Session>) -> (Div, Div) {
-    let markers = tree
-        .leaves()
-        .into_iter()
-        .filter_map(|id| Some((id, sessions.get(id)?.status())))
-        .map(|(id, status)| {
-            let (symbol, colour) = status_marker(status);
-            div()
-                .debug_selector(move || format!("marker-{id}-{status}"))
-                .text_color(rgb(colour))
-                .child(symbol)
-        });
-    (
-        div().min_w_0().truncate().child(name.to_owned()),
-        div()
-            .flex()
-            .flex_wrap()
+fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>) -> Div {
+    let map = PaneMap::new(tree, PANE_MAP_SIZE, SMALLEST_PANE_CELL, |session| {
+        sessions
+            .get(session)
+            .map_or(Status::Finished, Session::status)
+    });
+    let (width, height) = PANE_MAP_SIZE;
+    match map {
+        PaneMap::Cells(cells) => div()
+            .relative()
             .flex_shrink_0()
-            .max_w(px(SIDEBAR_MARKERS_MAX_WIDTH))
+            .w(px(width as f32))
+            .h(px(height as f32))
+            .children(cells.into_iter().map(pane_cell)),
+        PaneMap::Single { status, panes } => div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
             .gap_1()
-            .children(markers),
-    )
+            .child(
+                status_cell(status, SINGLE_CELL_WIDTH, height)
+                    .debug_selector(move || format!("map-single-{status}")),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("map-panes-{panes}"))
+                    .text_size(px(10.))
+                    .child(panes.to_string()),
+            ),
+    }
+}
+
+fn pane_cell(cell: PaneCell) -> Div {
+    let PaneCell {
+        pane,
+        rect,
+        status,
+        waiting_count,
+    } = cell;
+    status_cell(status, rect.columns, rect.rows)
+        .debug_selector(move || format!("map-cell-{pane}-{status}"))
+        .absolute()
+        .left(px(rect.column as f32))
+        .top(px(rect.row as f32))
+        .children(waiting_count.map(|count| {
+            let name = format!("map-count-{pane}-{count}");
+            div()
+                .debug_selector(move || name)
+                .text_size(px(8.))
+                .line_height(px(8.))
+                .text_color(rgb(0x181818))
+                .child(count)
+        }))
+}
+
+fn status_cell(status: Status, width: usize, height: usize) -> Div {
+    let colour = rgb(status_colour(status));
+    div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .w(px(width as f32))
+        .h(px(height as f32))
+        .when(status == Status::WaitingForInput, |cell| cell.bg(colour))
+        .when(status != Status::WaitingForInput, |cell| {
+            cell.border_1().border_color(colour)
+        })
+        .when(status == Status::Running, |cell| {
+            cell.child(div().size(px(2.)).bg(colour))
+        })
 }
 
 fn title_bar_button(
@@ -92,11 +147,71 @@ fn title_bar_button(
         .child(symbol)
 }
 
-fn status_marker(status: Status) -> (&'static str, u32) {
+fn status_colour(status: Status) -> u32 {
     match status {
-        Status::Running => ("●", 0x4caf50),
-        Status::WaitingForInput => ("◆", 0xffb300),
-        Status::Finished => ("○", 0x9e9e9e),
+        Status::Running => 0x4caf50,
+        Status::WaitingForInput => 0xffb300,
+        Status::Finished => 0x9e9e9e,
+    }
+}
+
+fn id_label(session: SessionId) -> String {
+    format!("{:02}", session.get())
+}
+
+fn status_dial(status: Status) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| paint_status_dial(status, bounds, window),
+    )
+    .size(px(DIAL_SIZE))
+}
+
+fn paint_status_dial(status: Status, bounds: Bounds<Pixels>, window: &mut Window) {
+    let colour = rgb(status_colour(status));
+    let centre = bounds.center();
+    let radius = bounds.size.width / 2.0 - px(DIAL_STROKE);
+    let radii = point(radius, radius);
+    let mut ring = PathBuilder::stroke(px(DIAL_STROKE));
+    ring.move_to(point(centre.x + radius, centre.y));
+    for x in [centre.x - radius, centre.x + radius] {
+        ring.arc_to(radii, px(0.), false, true, point(x, centre.y));
+    }
+    paint_shape(ring, colour, window);
+    match status {
+        Status::Running => {
+            let mut quarter = PathBuilder::fill();
+            quarter.move_to(centre);
+            quarter.line_to(point(centre.x, centre.y - radius));
+            quarter.arc_to(
+                radii,
+                px(0.),
+                false,
+                true,
+                point(centre.x + radius, centre.y),
+            );
+            quarter.close();
+            paint_shape(quarter, colour, window);
+        }
+        Status::WaitingForInput => {
+            for left in [centre.x - px(1.5), centre.x + px(0.5)] {
+                let bar = Bounds::new(point(left, centre.y - px(1.25)), size(px(1.), px(2.5)));
+                window.paint_quad(fill(bar, colour));
+            }
+        }
+        Status::Finished => {
+            let mut tick = PathBuilder::stroke(px(1.));
+            tick.move_to(point(centre.x - px(1.3), centre.y + px(0.1)));
+            tick.line_to(point(centre.x - px(0.3), centre.y + px(1.)));
+            tick.line_to(point(centre.x + px(1.4), centre.y - px(1.)));
+            paint_shape(tick, colour, window);
+        }
+    }
+}
+
+fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {
+    if let Ok(path) = shape.build() {
+        window.paint_path(path, colour);
     }
 }
 
@@ -584,16 +699,15 @@ impl Trestle {
             .enumerate()
             .map(|(index, entry)| {
                 let session = entry.id();
-                let (symbol, colour) = status_marker(entry.value().status());
                 div()
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .gap_1p5()
+                    .gap_1()
                     .max_w(px(TAB_MAX_WIDTH))
                     .h_full()
-                    .pl_2()
-                    .pr_1()
+                    .pl_1p5()
+                    .pr_0p5()
                     .border_r_1()
                     .border_color(rgb(0x2c2c2c))
                     .text_color(rgb(0xdddddd))
@@ -607,14 +721,34 @@ impl Trestle {
                             cx.notify();
                         }),
                     )
-                    .child(div().min_w_0().truncate().child(entry.name().to_owned()))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("pane-{pane_id}-tab-id-{index}"))
+                            .flex_shrink_0()
+                            .text_size(px(10.))
+                            .text_color(rgb(0x9e9e9e))
+                            .child(id_label(session)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("pane-{pane_id}-tab-name-{index}"))
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.name().to_owned()),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .flex_shrink_0()
-                            .gap_1()
-                            .child(div().text_color(rgb(colour)).child(symbol))
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("pane-{pane_id}-tab-status-{index}")
+                                    })
+                                    .child(status_dial(entry.value().status())),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -791,7 +925,6 @@ impl Render for Trestle {
             .iter()
             .enumerate()
             .map(|(index, entry)| {
-                let (label, markers) = tab_contents(entry.name(), entry.value(), &self.sessions);
                 div()
                     .debug_selector(move || format!("vertical-tab-{index}"))
                     .flex()
@@ -811,8 +944,8 @@ impl Render for Trestle {
                             cx.notify();
                         }),
                     )
-                    .child(label)
-                    .child(markers)
+                    .child(div().min_w_0().truncate().child(entry.name().to_owned()))
+                    .child(pane_map(entry.value(), &self.sessions))
             });
         let sidebar_panel = div()
             .debug_selector(|| "sidebar-panel".into())
@@ -1074,7 +1207,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext, point};
+    use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext};
     use std::cell::Cell;
     use std::fs;
     use std::io::{Read, Write};
@@ -1428,6 +1561,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_tab_named_after_the_default_shell_is_under_80_points_wide(cx: &mut TestAppContext) {
+        let start = |config| start_shell_named("zsh", config);
+        let (view, cx) = open_window_with(cx, start, mpsc::channel().1);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        let (width, _) = tab_size(cx, pane, 0);
+
+        assert!(width < 80.0, "the tab is {width} points wide");
+    }
+
+    #[gpui::test]
     fn a_tab_with_a_long_name_stops_growing_and_keeps_its_close_button(cx: &mut TestAppContext) {
         let (view, cx) = open_window_with_long_names(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
@@ -1440,6 +1584,56 @@ mod tests {
             .debug_bounds(pane_element(pane, "close-tab-0"))
             .expect("close button is drawn");
         assert!(close.right() <= tab.right(), "{close:?} leaves {tab:?}");
+    }
+
+    fn tab_parts(cx: &mut VisualTestContext, pane: SessionId) -> [Bounds<Pixels>; 5] {
+        [
+            "tab-0",
+            "tab-id-0",
+            "tab-name-0",
+            "tab-status-0",
+            "close-tab-0",
+        ]
+        .map(|part| {
+            cx.debug_bounds(pane_element(pane, part))
+                .unwrap_or_else(|| panic!("{part} is not drawn"))
+        })
+    }
+
+    #[gpui::test]
+    fn a_tab_shows_its_session_id_before_its_name(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        let [_, id, name, status, close] = tab_parts(cx, pane);
+
+        assert!(id.right() <= name.left(), "{id:?} is not before {name:?}");
+        assert!(name.right() <= status.left());
+        assert!(status.right() <= close.left());
+    }
+
+    #[gpui::test]
+    fn a_long_name_leaves_room_for_the_id_the_status_and_the_close_button(cx: &mut TestAppContext) {
+        let (short_view, short) = open_window(cx);
+        let pane = short_view.read_with(short, |this, _| panes(this)[0]);
+        let full_sizes = tab_parts(short, pane).map(|part| part.size);
+        let (view, cx) = open_window_with_long_names(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        let [tab, id, name, status, close] = tab_parts(cx, pane);
+
+        assert_eq!(
+            [id.size, status.size, close.size],
+            [full_sizes[1], full_sizes[3], full_sizes[4]]
+        );
+        assert!(id.left() >= tab.left() && close.right() <= tab.right());
+        assert!(name.right() <= status.left());
+    }
+
+    #[test]
+    fn a_session_id_has_at_least_two_digits() {
+        assert_eq!(id_label(SessionId::new(3)), "03");
+        assert_eq!(id_label(SessionId::new(120)), "120");
     }
 
     fn tab_in_view(cx: &mut VisualTestContext, pane: SessionId, index: usize) -> bool {
@@ -1539,50 +1733,130 @@ mod tests {
         assert!(plus.right() <= px(800.), "{plus:?} is outside the window");
     }
 
-    fn waiting_marker_is_in_the_sidebar(
+    fn wait_for_status(
         view: &Entity<Trestle>,
         cx: &mut VisualTestContext,
         session: SessionId,
-    ) -> bool {
+        status: Status,
+    ) {
         wait_until(view, cx, |this| {
             this.sessions
                 .get(session)
-                .is_some_and(|session| session.status() == Status::WaitingForInput)
+                .is_some_and(|session| session.status() == status)
         });
+    }
+
+    fn sidebar_element(cx: &mut VisualTestContext, name: String) -> Option<Bounds<Pixels>> {
         let sidebar = cx
             .debug_bounds("sidebar-panel")
             .expect("sidebar is on screen");
-        let name = format!("marker-{session}-{}", Status::WaitingForInput).leak();
-        cx.debug_bounds(name).is_some_and(|marker| {
-            marker.left() >= sidebar.left() && marker.right() <= sidebar.right()
+        cx.debug_bounds(name.leak()).filter(|element| {
+            element.left() >= sidebar.left() && element.right() <= sidebar.right()
         })
     }
 
     #[gpui::test]
-    fn a_session_waiting_in_an_unselected_tab_is_marked_in_the_sidebar(cx: &mut TestAppContext) {
+    fn the_sidebar_draws_a_cell_for_each_pane_where_the_pane_is(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
-        let hidden = view.read_with(cx, |this, _| panes(this)[0]);
-        cx.simulate_keystrokes("cmd-t");
+        cx.simulate_keystrokes("cmd-d");
+        let panes = view.read_with(cx, |this, _| panes(this));
+        for pane in &panes {
+            wait_for_status(&view, cx, *pane, Status::WaitingForInput);
+        }
 
-        assert!(waiting_marker_is_in_the_sidebar(&view, cx, hidden));
+        let cells: Vec<_> = panes
+            .iter()
+            .map(|pane| {
+                sidebar_element(cx, format!("map-cell-{pane}-{}", Status::WaitingForInput))
+                    .expect("the pane has a cell in the sidebar")
+            })
+            .collect();
+
+        assert_eq!(cells.len(), 2);
+        assert!(cells[0].right() < cells[1].left(), "{cells:?}");
+        assert_eq!(cells[0].top(), cells[1].top());
     }
 
     #[gpui::test]
-    fn every_marker_of_a_vertical_tab_with_twenty_sessions_fits_the_sidebar(
+    fn a_session_waiting_in_an_unselected_horizontal_tab_marks_its_pane_in_the_sidebar(
         cx: &mut TestAppContext,
     ) {
         let (view, cx) = open_window(cx);
+        let hidden = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t");
+        let shown = view.read_with(cx, |this, _| panes(this)[0]);
+        wait_for_status(&view, cx, shown, Status::WaitingForInput);
+        type_line(cx, "sleep 60");
+        wait_for_status(&view, cx, shown, Status::Running);
+        wait_for_status(&view, cx, hidden, Status::WaitingForInput);
+
+        let cell = format!("map-cell-{hidden}-{}", Status::WaitingForInput);
+
+        assert!(sidebar_element(cx, cell).is_some());
+    }
+
+    #[gpui::test]
+    fn a_session_waiting_in_an_unselected_vertical_tab_marks_its_pane_in_the_sidebar(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_window(cx);
+        let hidden = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-n");
+        wait_for_status(&view, cx, hidden, Status::WaitingForInput);
+
+        let cell = format!("map-cell-{hidden}-{}", Status::WaitingForInput);
+
+        assert!(sidebar_element(cx, cell).is_some());
+    }
+
+    #[gpui::test]
+    fn twenty_waiting_sessions_in_one_pane_share_a_cell_with_a_count(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
         for _ in 1..20 {
             cx.simulate_keystrokes("cmd-t");
         }
         let sessions = view.read_with(cx, |this, _| pane_tabs(this).concat());
         assert_eq!(sessions.len(), 20);
-
         for session in sessions {
-            assert!(
-                waiting_marker_is_in_the_sidebar(&view, cx, session),
-                "the marker of session {session} is outside the sidebar"
-            );
+            wait_for_status(&view, cx, session, Status::WaitingForInput);
+        }
+
+        let cell = sidebar_element(cx, format!("map-cell-{pane}-{}", Status::WaitingForInput))
+            .expect("the pane has a cell in the sidebar");
+        let count = sidebar_element(cx, format!("map-count-{pane}-9+"))
+            .expect("the cell has a count of its waiting sessions");
+
+        assert!(cell.contains(&count.center()));
+        assert!(count.size.width <= cell.size.width);
+    }
+
+    #[gpui::test]
+    fn a_tab_with_panes_too_small_to_map_shows_one_cell_and_the_pane_count(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-shift-d cmd-shift-d");
+        let panes = view.read_with(cx, |this, _| panes(this));
+        assert_eq!(panes.len(), 3);
+        for pane in panes {
+            wait_for_status(&view, cx, pane, Status::WaitingForInput);
+        }
+
+        let cell = sidebar_element(cx, format!("map-single-{}", Status::WaitingForInput))
+            .expect("the tab has a single cell");
+        let count = sidebar_element(cx, "map-panes-3".to_owned()).expect("the panes are counted");
+
+        assert!(cell.right() < count.left());
+    }
+
+    #[gpui::test]
+    fn a_map_leaves_the_sidebar_row_one_line_high(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        for keys in ["cmd-d", "cmd-shift-d", "cmd-shift-d"] {
+            cx.simulate_keystrokes(keys);
+            let row = cx.debug_bounds("vertical-tab-0").expect("the tab is drawn");
+            assert_eq!(f32::from(row.size.height), LINE_HEIGHT + 8.0);
         }
     }
 

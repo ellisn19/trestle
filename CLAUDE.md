@@ -6,7 +6,7 @@ Scope for the first release (v0.1.0) is in SPEC.md. Check it before adding a fea
 
 ## Current state
 
-- The app runs shell sessions in one window. The sidebar lists vertical tabs. Each vertical tab holds one or more split panes, each pane has its own row of horizontal tabs, and each horizontal tab is one session. The sidebar shows a status marker for every session. The `trestle` command lists, opens, sends to, and closes sessions.
+- The app runs shell sessions in one window. The sidebar lists vertical tabs. Each vertical tab holds one or more split panes, each pane has its own row of horizontal tabs, and each horizontal tab is one session. The sidebar shows a small map of each vertical tab's panes, with the most urgent status in each pane. Each horizontal tab shows its session ID and status. The `trestle` command lists, opens, sends to, and closes sessions.
 - The PTY path is verified by a spike that lives outside the repo (see docs/decisions/0001-rust-alacritty-gpui.md).
 - trestle-app needs full Xcode and the Metal Toolchain (`xcodebuild -downloadComponent MetalToolchain`) to build.
 

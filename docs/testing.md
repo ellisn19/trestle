@@ -150,16 +150,16 @@ Run by hand after changes to the cursor or pane drawing code. Activate the app b
 
 Run by hand after changes to status detection, the sidebar, or session closing. Activate the app before each keystroke, and record the result below with the date and commit.
 
-1. Start the app and leave the prompt alone for two seconds. Expect an amber diamond in the sidebar row.
-2. Run `while :; do date; sleep 0.2; done`. Expect a green circle.
-3. Press Cmd+N, run `sleep 4; exit`, then press Cmd+1 straight away. Expect the second row to show a green circle, then a hollow grey circle once the shell exits, without selecting it.
-4. Press Ctrl+C, then Cmd+D, and run `sleep 60` in the new pane. Expect two markers in the first row: an amber diamond, then a green circle.
+1. Start the app and leave the prompt alone for two seconds. Expect a filled amber cell in the sidebar row, and an amber dial with two bars on the tab.
+2. Run `while :; do date; sleep 0.2; done`. Expect a green outline with a dot in the sidebar, and a green dial with a filled quarter on the tab.
+3. Press Cmd+N, run `sleep 4; exit`, then press Cmd+1 straight away. Expect the second row to show a green outline with a dot, then an empty grey outline once the shell exits, without selecting it.
+4. Press Ctrl+C, then Cmd+D, and run `sleep 60` in the new pane. Expect two cells side by side in the first row: a filled amber one, then a green outline with a dot.
 5. Press Cmd+2 and type. Expect the old output still shown, no cursor, and no typed text. Press Cmd+W. Expect the row removed.
-6. Press Cmd+W to close the `sleep` pane, then run `exit` in the last session. Expect the app to stay open and show a hollow grey circle. Press Cmd+W. Expect the app to quit.
+6. Press Cmd+W to close the `sleep` pane, then run `exit` in the last session. Expect the app to stay open and show an empty grey outline. Press Cmd+W. Expect the app to quit.
 
 **Result (2026-12-21, commit a18a3fc):** all six steps passed. Keystrokes were sent through System Events and checked with screen captures. The one second limit for finished is covered by an integration test, not by this check.
 
-**Not tested yet:** a coding agent running inside the app, and a tab with enough panes for the markers to crowd out the name.
+**Not tested yet:** a coding agent running inside the app.
 
 ## Native window check (issue #6)
 
@@ -195,19 +195,34 @@ Run by hand after changes to the `trestle` command, the control socket, or how t
 
 Run by hand after changes to the tab rows, the pane layout, the shortcuts, or how tabs close. Use real mouse clicks. `echo $TRESTLE_SESSION_ID` shows which session is receiving the typing. Record the result below with the date and commit.
 
-1. Start the app and press Cmd+T twice. Expect three tabs in the pane, one entry in the sidebar with three markers, and the same `stty size` as before.
+1. Start the app and press Cmd+T twice. Expect three tabs in the pane, one entry in the sidebar with a single cell that counts the waiting sessions, and the same `stty size` as before.
 2. Press Ctrl+1 to Ctrl+3, then click each tab. Expect each one to show only its own session, and no digits in the shell. If nothing happens, check that macOS is not using the keys to switch desktops.
 3. Press Cmd+D, then Cmd+T. Expect the new tab in the right pane only. Select tabs in one pane. Expect the other pane to stay as it is.
 4. Press Cmd+N, then Cmd+1. Expect the first vertical tab with the same tabs and panes as before.
 5. Click the close button on a tab that is not selected. Expect only that session to end. Press Cmd+W. Expect the shown session to end.
 6. Make the window as small as it goes with a split open, then restore it. Expect the app to stay open.
 7. Press Cmd+Shift+W. Expect every session in that vertical tab to end.
-8. Open tabs until there are nine. Expect the row to scroll to the newest and the markers to wrap inside the sidebar. Press Ctrl+1. Expect the row to scroll back. Run `seq 1 200`, then scroll over the row. Expect the row to move and the terminal to stay still.
+8. Open tabs until there are nine. Expect the row to scroll to the newest and the sidebar row to stay one line high. Press Ctrl+1. Expect the row to scroll back. Run `seq 1 200`, then scroll over the row. Expect the row to move and the terminal to stay still.
 9. Click the plus button in a pane, then the one in the title bar. Expect a horizontal tab, then a vertical tab.
 10. Run `trestle open`. Expect a new vertical tab, and the selected tab to stay selected. Close the new session with `trestle close`.
 11. Start `(trap true HUP; exec sleep 43777) &` in a tab, select another tab, and press Cmd+Q. Expect the app to exit with no `sleep` left.
 
 **Result (2026-12-22, commit c72d8ee, macOS 27.3):** all eleven steps passed with scripted keys and mouse events. The run was split into parts because another program took the focus. In step 6 the window was set to 170 by 60 points. On the build before this change, a split window that small crashed the app in a window test.
+
+## Pane map check (issue #33)
+
+Run by hand after changes to the pane map, the tabs, or the status colours. The simulated window does not draw, so only this check shows whether the map can be read. Record the result below with the date and commit.
+
+1. Open vertical tabs with one pane, two side by side, two stacked, one beside two stacked, and four in a two by two grid. Expect each map to match its layout, with every row the same height.
+2. Have one session waiting, one running, and one finished. Expect a filled cell, an outline with a dot, and an empty outline. Take a screenshot in greyscale. Expect all three to still look different, on the map and on the tab dials.
+3. Leave two sessions waiting in the same pane, then ten. Expect a 2 in its cell, then 9+. Repeat with two in one half of a stacked pair. Expect the 2 to be readable.
+4. Split a pane downwards twice. Expect one cell with a 3 beside it.
+5. Look at a tab running `zsh` and one with a very long name. Expect the ID, the dial, and the close button on both, and only the long name cut short.
+6. Run `trestle send` with the ID shown on a tab, with its leading zero. Expect the text in that tab.
+
+**Result (2026-12-22, commit 7bcc3f6, macOS 27.3):** all six steps passed on a Retina display, checked with window captures. A temporary build opened the panes at launch in place of the shortcuts, with the same drawing code.
+
+**Not tested yet:** a display that is not Retina.
 
 ## Title bar check (issue #12)
 
