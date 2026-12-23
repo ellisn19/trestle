@@ -15,9 +15,10 @@ use gpui::{
 };
 use gpui_platform::application;
 use trestle_term::{
-    ControlServer, Direction, Key, PaneTree, Pending, Reply, Request, SOCKET_ENV_VAR, Session,
-    SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, close_sessions,
-    colour_value, command_shell, default_name, grid_size, key_bytes, runs, socket_path,
+    ControlServer, Direction, Key, Pane, PaneTree, Pending, Reply, Request, SOCKET_ENV_VAR,
+    Session, SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, TAB_ROWS,
+    close_sessions, colour_value, command_shell, default_name, grid_size, key_bytes, runs,
+    socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -26,6 +27,7 @@ const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
+const TAB_WIDTH: f32 = 160.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -137,7 +139,8 @@ fn unknown_session(id: SessionId) -> Reply {
 actions!(
     trestle,
     [
-        NewSession,
+        NewTab,
+        NewVerticalTab,
         CloseSession,
         SplitVertical,
         SplitHorizontal,
@@ -261,9 +264,10 @@ impl Trestle {
         }
     }
 
-    fn focus_pane(&mut self, session: SessionId) {
+    fn focus_session(&mut self, session: SessionId) {
         if let Some(tree) = self.tabs.selected_value_mut() {
             tree.focus(session);
+            self.scroll_remainder = 0.0;
         }
     }
 
@@ -279,7 +283,19 @@ impl Trestle {
         Ok((id, name))
     }
 
-    fn new_session(&mut self) {
+    fn new_tab(&mut self) {
+        match self.spawn_session(None, None) {
+            Ok((id, _)) => {
+                if let Some(tree) = self.tabs.selected_value_mut() {
+                    tree.open_tab(id);
+                }
+                self.scroll_remainder = 0.0;
+            }
+            Err(error) => eprintln!("could not start a shell: {error}"),
+        }
+    }
+
+    fn new_vertical_tab(&mut self) {
         match self.spawn_session(None, None) {
             Ok((id, name)) => {
                 self.tabs.add(name, PaneTree::new(id));
@@ -421,9 +437,9 @@ impl Trestle {
     }
 
     fn refresh_sessions(&mut self) -> bool {
-        let visible = self
+        let visible: Vec<SessionId> = self
             .selected_tab()
-            .map(PaneTree::leaves)
+            .map(|tree| tree.panes().into_iter().map(Pane::selected).collect())
             .unwrap_or_default();
         let ids: Vec<SessionId> = self
             .sessions
@@ -455,6 +471,87 @@ impl Trestle {
     }
 }
 
+impl Trestle {
+    fn tab_row(&self, pane: &Pane, cx: &Context<Self>) -> Div {
+        let pane_id = pane.id();
+        let selected = pane.selected();
+        let tabs = pane
+            .sessions()
+            .iter()
+            .filter_map(|id| {
+                self.sessions
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.id() == *id)
+            })
+            .enumerate()
+            .map(|(index, entry)| {
+                let session = entry.id();
+                let (symbol, colour) = status_marker(entry.value().status());
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_shrink_0()
+                    .gap_2()
+                    .w(px(TAB_WIDTH))
+                    .h_full()
+                    .px_2()
+                    .text_color(rgb(0xdddddd))
+                    .when(session == selected, |tab| tab.bg(rgb(0x3a3a3a)))
+                    .debug_selector(move || format!("pane-{pane_id}-tab-{index}"))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.focus_session(session);
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().min_w_0().truncate().child(entry.name().to_owned()))
+                    .child(div().flex_shrink_0().text_color(rgb(colour)).child(symbol))
+            });
+        let new_tab = div()
+            .flex()
+            .items_center()
+            .justify_center()
+            .flex_shrink_0()
+            .size(px(24.))
+            .rounded_sm()
+            .text_color(rgb(0xdddddd))
+            .hover(|style| style.bg(rgb(0x3a3a3a)))
+            .debug_selector(move || format!("pane-{pane_id}-new-tab"))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
+                    cx.stop_propagation();
+                    this.focus_session(selected);
+                    this.new_tab();
+                    cx.notify();
+                }),
+            )
+            .child("+");
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .w_full()
+            .h(px(TAB_ROWS as f32 * LINE_HEIGHT))
+            .bg(rgb(0x181818))
+            .child(
+                div()
+                    .debug_selector(move || format!("pane-{pane_id}-tabs"))
+                    .flex()
+                    .min_w_0()
+                    .h_full()
+                    .gap_1()
+                    .overflow_hidden()
+                    .children(tabs),
+            )
+            .child(new_tab)
+    }
+}
+
 impl Render for Trestle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let cell_width = terminal_cell_width(cx);
@@ -476,12 +573,13 @@ impl Render for Trestle {
             .map(|tree| tree.layout(grid.0, grid.1))
             .unwrap_or_default();
         for (id, rect) in &panes {
-            let pane_size = (rect.columns, rect.rows);
+            let terminal = rect.below_tabs();
+            let pane_size = (terminal.columns, terminal.rows);
             if self.pane_sizes.get(id) != Some(&pane_size) {
                 if let Some(session) = self.sessions.get_mut(*id) {
                     session.resize(
-                        rect.columns,
-                        rect.rows,
+                        terminal.columns,
+                        terminal.rows,
                         cell_width.round() as u16,
                         LINE_HEIGHT.round() as u16,
                     );
@@ -490,7 +588,13 @@ impl Render for Trestle {
             }
         }
         let focused_pane = self.selected_tab().map(PaneTree::focused);
-        let pane_views = panes.iter().map(|(id, rect)| {
+        let tab_rows = self
+            .selected_tab()
+            .map(PaneTree::panes)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|pane| self.tab_row(pane, cx));
+        let pane_views = panes.iter().zip(tab_rows).map(|((id, rect), tab_row)| {
             let session_id = *id;
             let focused = focused_pane == Some(session_id);
             let screen = self
@@ -539,12 +643,12 @@ impl Render for Trestle {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
-                        this.focus_pane(session_id);
+                        this.focus_session(session_id);
                         cx.notify();
                     }),
                 )
-                .children(rows)
-                .children(cursor_cell)
+                .child(tab_row)
+                .child(div().relative().children(rows).children(cursor_cell))
         });
         let selected_tab = self.tabs.selected().map(|entry| entry.id());
         let sidebar = self
@@ -611,7 +715,11 @@ impl Render for Trestle {
                 toggle_symbol,
                 ToggleTabList,
             ))
-            .child(title_bar_button("title-new-session", "+", NewSession));
+            .child(title_bar_button(
+                "title-new-vertical-tab",
+                "+",
+                NewVerticalTab,
+            ));
         let toolbar = div()
             .flex()
             .items_center()
@@ -628,8 +736,12 @@ impl Render for Trestle {
             .child(title_bar_buttons);
         div()
             .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &NewSession, _window, cx| {
-                this.new_session();
+            .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
+                this.new_tab();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &NewVerticalTab, _window, cx| {
+                this.new_vertical_tab();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
@@ -705,7 +817,8 @@ impl Render for Trestle {
 fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-t", NewSession, None),
+        KeyBinding::new("cmd-t", NewTab, None),
+        KeyBinding::new("cmd-n", NewVerticalTab, None),
         KeyBinding::new("cmd-w", CloseSession, None),
         KeyBinding::new("cmd-d", SplitVertical, None),
         KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
@@ -979,8 +1092,23 @@ mod tests {
 
     fn panes(this: &Trestle) -> Vec<SessionId> {
         this.selected_tab()
-            .map(PaneTree::leaves)
+            .map(|tree| tree.panes().into_iter().map(Pane::selected).collect())
             .unwrap_or_default()
+    }
+
+    fn pane_tabs(this: &Trestle) -> Vec<Vec<SessionId>> {
+        this.selected_tab()
+            .map(|tree| {
+                tree.panes()
+                    .into_iter()
+                    .map(|pane| pane.sessions().to_vec())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn pane_element(pane: SessionId, part: &str) -> &'static str {
+        format!("pane-{pane}-{part}").leak()
     }
 
     fn focused(this: &Trestle) -> Option<SessionId> {
@@ -988,11 +1116,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn new_tabs_are_selected_and_can_be_switched_by_key_or_click(cx: &mut TestAppContext) {
+    fn new_vertical_tabs_are_selected_and_can_be_switched_by_key_or_click(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
         assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(0));
 
-        cx.simulate_keystrokes("cmd-t");
+        cx.simulate_keystrokes("cmd-n");
         assert_eq!(
             view.read_with(cx, |this, _| (
                 this.tabs.entries().len(),
@@ -1007,6 +1135,123 @@ mod tests {
         let second_row = TOOLBAR_HEIGHT + 1.5 * (LINE_HEIGHT + 8.0);
         click(cx, SIDEBAR_WIDTH / 2.0, second_row);
         assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(1));
+    }
+
+    #[gpui::test]
+    fn horizontal_tabs_open_in_the_pane_and_each_shows_only_its_own_session(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_window(cx);
+        let [pane] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected one pane");
+        };
+        cx.simulate_keystrokes("cmd-t cmd-t");
+        assert_eq!(view.read_with(cx, |this, _| this.tabs.entries().len()), 1);
+        let [tabs] = &view.read_with(cx, |this, _| pane_tabs(this))[..] else {
+            panic!("expected one pane");
+        };
+        assert_eq!(tabs.len(), 3);
+        assert_eq!(view.read_with(cx, |this, _| panes(this)), [tabs[2]]);
+
+        for (index, session) in tabs.iter().copied().enumerate() {
+            click_element(cx, pane_element(pane, &format!("tab-{index}")));
+            assert_eq!(view.read_with(cx, |this, _| panes(this)), [session]);
+            assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(session));
+            wait_until(&view, cx, |this| shows(this, session, "READY>"));
+            type_line(cx, &format!("echo T$((40+{index}))"));
+            wait_until(&view, cx, |this| {
+                shows(this, session, &format!("T4{index}"))
+            });
+            for other in tabs.iter().copied().filter(|other| *other != session) {
+                assert!(!view.read_with(cx, |this, _| shows(this, other, &format!("T4{index}"))));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn each_pane_of_a_split_has_its_own_tabs(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let [left, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+
+        click_element(cx, pane_element(left, "new-tab"));
+
+        let tabs = view.read_with(cx, |this, _| pane_tabs(this));
+        assert_eq!((tabs[0].len(), &tabs[1][..]), (2, &[right][..]));
+        let added = tabs[0][1];
+        assert_eq!(
+            view.read_with(cx, |this, _| (panes(this), focused(this))),
+            (vec![added, right], Some(added))
+        );
+        assert_eq!(view.read_with(cx, |this, _| this.tabs.entries().len()), 1);
+
+        click_element(cx, pane_element(right, "tab-0"));
+        cx.simulate_keystrokes("cmd-t");
+        let after = view.read_with(cx, |this, _| pane_tabs(this));
+        assert_eq!((&after[0], after[1].len()), (&tabs[0], 2));
+
+        click_element(cx, pane_element(left, "tab-0"));
+        assert_eq!(
+            view.read_with(cx, |this, _| (panes(this), focused(this))),
+            (vec![left, after[1][1]], Some(left))
+        );
+    }
+
+    #[gpui::test]
+    fn a_vertical_tab_keeps_its_horizontal_tabs_while_another_is_shown(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let first = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t cmd-d cmd-t cmd-t");
+        click_element(cx, pane_element(first, "tab-0"));
+        let before = view.read_with(cx, |this, _| (pane_tabs(this), panes(this), focused(this)));
+
+        cx.simulate_keystrokes("cmd-n");
+        assert_eq!(
+            view.read_with(cx, |this, _| (selected_index(this), pane_tabs(this).len())),
+            (Some(1), 1)
+        );
+        cx.simulate_keystrokes("cmd-1");
+
+        assert_eq!(
+            view.read_with(cx, |this, _| (pane_tabs(this), panes(this), focused(this))),
+            before
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_shown_again_takes_the_size_its_pane_has_now(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let first = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t");
+        cx.simulate_resize(size(px(800.), px(400.)));
+        cx.run_until_parked();
+
+        click_element(cx, pane_element(first, "tab-0"));
+
+        let (rows, grid_rows) = view.read_with(cx, |this, _| {
+            let rows = this.sessions.get(first).map(|session| session.rows().len());
+            (rows, this.grid.1)
+        });
+        assert_eq!(rows, Some(grid_rows - TAB_ROWS));
+    }
+
+    #[gpui::test]
+    fn a_split_survives_the_window_shrinking_to_almost_nothing(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-shift-d cmd-d");
+
+        cx.simulate_resize(size(px(170.), px(40.)));
+        cx.run_until_parked();
+
+        let shown = view.read_with(cx, |this, _| panes(this));
+        assert!(view.read_with(cx, |this, _| {
+            shown.iter().all(|pane| {
+                let (columns, rows) = this.pane_sizes[pane];
+                columns > 0 && rows > 0
+            })
+        }));
     }
 
     #[gpui::test]
@@ -1057,7 +1302,10 @@ mod tests {
         let widths = |this: &Trestle| (this.pane_sizes[&left], this.pane_sizes[&right]);
         let (left_size, right_size) = view.read_with(cx, |this, _| widths(this));
         assert_eq!(left_size.0 + right_size.0, columns);
-        assert_eq!((left_size.1, right_size.1), (rows, rows));
+        assert_eq!(
+            (left_size.1, right_size.1),
+            (rows - TAB_ROWS, rows - TAB_ROWS)
+        );
 
         cx.simulate_resize(size(px(1200.), px(600.)));
         cx.run_until_parked();
@@ -1090,11 +1338,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_new_session_button_matches_cmd_t(cx: &mut TestAppContext) {
+    fn the_plus_button_in_the_title_bar_opens_a_vertical_tab(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
-        assert!(cx.debug_bounds("title-new-session").is_some());
+        assert!(cx.debug_bounds("title-new-vertical-tab").is_some());
 
-        click_element(cx, "title-new-session");
+        click_element(cx, "title-new-vertical-tab");
 
         assert_eq!(
             view.read_with(cx, |this, _| (
@@ -1111,7 +1359,7 @@ mod tests {
         );
     }
 
-    const TITLE_BAR_BUTTONS: [&str; 2] = ["title-tab-list-toggle", "title-new-session"];
+    const TITLE_BAR_BUTTONS: [&str; 2] = ["title-tab-list-toggle", "title-new-vertical-tab"];
 
     #[gpui::test]
     fn the_title_bar_holds_the_sidebar_toggle_and_the_plus_button(cx: &mut TestAppContext) {
@@ -1157,7 +1405,7 @@ mod tests {
         };
         wait_until(&view, cx, |this| shows(this, first, "READY>"));
 
-        click_element(cx, "title-new-session");
+        click_element(cx, "title-new-vertical-tab");
         let second = view
             .read_with(cx, |this, _| focused(this))
             .expect("focused pane");
@@ -1193,7 +1441,7 @@ mod tests {
     #[gpui::test]
     fn closing_a_split_tab_closes_all_its_panes(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
-        cx.simulate_keystrokes("cmd-t cmd-d");
+        cx.simulate_keystrokes("cmd-n cmd-d");
         let split = view.read_with(cx, |this, _| this.tabs.entries()[1].id());
         let split_panes = view.read_with(cx, |this, _| panes(this));
         assert_eq!(split_panes.len(), 2);
@@ -1242,7 +1490,7 @@ mod tests {
     #[gpui::test]
     fn shutting_down_ends_every_session(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
-        cx.simulate_keystrokes("cmd-t cmd-d");
+        cx.simulate_keystrokes("cmd-n cmd-d");
         assert_eq!(
             view.read_with(cx, |this, _| this.sessions.entries().len()),
             3
@@ -1258,7 +1506,7 @@ mod tests {
     #[gpui::test]
     fn shutting_down_ends_the_jobs_of_a_tab_that_was_just_closed(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
-        cx.simulate_keystrokes("cmd-t");
+        cx.simulate_keystrokes("cmd-n");
         let session = view.read_with(cx, |this, _| this.sessions.entries()[1].id());
         wait_until(&view, cx, |this| shows(this, session, "READY>"));
         type_line(cx, "(trap '' HUP; echo SET; exec sleep 30) & echo JOB=$!");
@@ -1297,7 +1545,7 @@ mod tests {
     #[gpui::test]
     fn closing_the_window_ends_every_session(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
-        cx.simulate_keystrokes("cmd-t cmd-d");
+        cx.simulate_keystrokes("cmd-n cmd-d");
 
         assert!(cx.simulate_close());
 
@@ -1309,7 +1557,7 @@ mod tests {
     #[gpui::test]
     fn a_background_tab_that_exits_stays_finished_until_closed(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
-        cx.simulate_keystrokes("cmd-t");
+        cx.simulate_keystrokes("cmd-n");
         let [session] = view.read_with(cx, |this, _| panes(this))[..] else {
             panic!("expected one pane");
         };
