@@ -20,6 +20,10 @@ pub fn outline_colour(focused: bool) -> u32 {
     if focused { LINE } else { SURFACE }
 }
 
+pub fn bar_colour(focused: bool) -> u32 {
+    if focused { ACCENT } else { LINE }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -35,5 +39,11 @@ mod tests {
     fn only_the_focused_pane_has_a_visible_outline() {
         assert_eq!(outline_colour(true), 0x454a7c);
         assert_eq!(outline_colour(false), SURFACE);
+    }
+
+    #[test]
+    fn the_bar_is_brighter_in_the_focused_pane() {
+        assert_eq!(bar_colour(true), 0x7b82d6);
+        assert_eq!(bar_colour(false), 0x454a7c);
     }
 }

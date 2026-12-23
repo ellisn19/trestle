@@ -16,7 +16,7 @@ use gpui::{
     size,
 };
 use gpui_platform::application;
-use look::{outline_colour, status_colour};
+use look::{bar_colour, outline_colour, status_colour};
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
     Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
@@ -36,6 +36,7 @@ const TOOLBAR_HEIGHT: f32 = 28.0;
 const TAB_MAX_WIDTH: f32 = 160.0;
 const TAB_HEIGHT: f32 = 28.0;
 const TAB_FONT_SIZE: f32 = 12.0;
+const BAR_THICKNESS: f32 = 2.0;
 const DIAL_SIZE: f32 = 10.0;
 const DIAL_STROKE: f32 = 1.5;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
@@ -681,6 +682,7 @@ impl Trestle {
     fn tab_row(&self, pane: &Pane, cx: &Context<Self>) -> Div {
         let pane_id = pane.id();
         let selected = pane.selected();
+        let focused = self.selected_tab().map(PaneTree::focused) == Some(selected);
         let tabs = pane
             .sessions()
             .iter()
@@ -694,6 +696,7 @@ impl Trestle {
             .map(|(index, entry)| {
                 let session = entry.id();
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .flex_shrink_0()
@@ -705,7 +708,20 @@ impl Trestle {
                     .border_r_1()
                     .border_color(rgb(look::DIVIDER))
                     .text_color(rgb(look::TEXT))
-                    .when(session == selected, |tab| tab.bg(rgb(0x3a3a3a)))
+                    .when(session == selected, |tab| {
+                        tab.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("pane-{pane_id}-tab-bar-{index}-{focused}")
+                                })
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(BAR_THICKNESS))
+                                .bg(rgb(bar_colour(focused))),
+                        )
+                    })
                     .debug_selector(move || format!("pane-{pane_id}-tab-{index}"))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1622,6 +1638,51 @@ mod tests {
         );
         assert!(id.left() >= tab.left() && close.right() <= tab.right());
         assert!(name.right() <= status.left());
+    }
+
+    fn tab_bar(
+        cx: &mut VisualTestContext,
+        pane: SessionId,
+        index: usize,
+        focused: bool,
+    ) -> Option<Bounds<Pixels>> {
+        cx.debug_bounds(pane_element(pane, &format!("tab-bar-{index}-{focused}")))
+    }
+
+    #[gpui::test]
+    fn only_the_selected_tab_has_a_bar_along_its_top_edge(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        let size_when_selected = tab_size(cx, pane, 0);
+        assert!(tab_bar(cx, pane, 0, true).is_some());
+
+        cx.simulate_keystrokes("cmd-t");
+
+        assert!(tab_bar(cx, pane, 0, true).is_none());
+        assert_eq!(tab_size(cx, pane, 0), size_when_selected);
+        let bar = tab_bar(cx, pane, 1, true).expect("the selected tab has a bar");
+        let tab = cx
+            .debug_bounds(pane_element(pane, "tab-1"))
+            .expect("tab is drawn");
+        assert_eq!(bar.origin, tab.origin);
+        assert_eq!(bar.size.height, px(2.));
+        assert_eq!(bar.right(), tab.right() - px(1.));
+    }
+
+    #[gpui::test]
+    fn the_bar_shows_which_pane_has_the_focus(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let [left, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+        assert!(tab_bar(cx, left, 0, false).is_some());
+        assert!(tab_bar(cx, right, 0, true).is_some());
+
+        cx.simulate_keystrokes("cmd-alt-left");
+
+        assert!(tab_bar(cx, left, 0, true).is_some());
+        assert!(tab_bar(cx, right, 0, false).is_some());
     }
 
     #[test]
