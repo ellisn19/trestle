@@ -192,6 +192,7 @@ struct Trestle {
     closing: Vec<JoinHandle<()>>,
     pane_sizes: HashMap<SessionId, (usize, usize)>,
     tab_rows: HashMap<SessionId, TabRow>,
+    sidebar_scroll: ScrollHandle,
     grid: (usize, usize),
     focus_handle: FocusHandle,
     scroll_remainder: f32,
@@ -257,6 +258,7 @@ impl Trestle {
             closing: Vec::new(),
             pane_sizes: HashMap::new(),
             tab_rows: HashMap::new(),
+            sidebar_scroll: ScrollHandle::new(),
             grid: (0, 0),
             focus_handle,
             scroll_remainder: 0.0,
@@ -293,13 +295,39 @@ impl Trestle {
             pane.sessions().get(index).copied()
         });
         if let Some(session) = session {
-            self.focus_session(session);
+            self.select_session(session);
+        }
+    }
+
+    fn select_session(&mut self, session: SessionId) {
+        self.focus_session(session);
+        let pane = self.selected_tab().and_then(|tree| {
+            tree.panes()
+                .into_iter()
+                .find(|pane| pane.selected() == session)
+                .map(Pane::id)
+        });
+        if let Some(row) = pane.and_then(|pane| self.tab_rows.get_mut(&pane)) {
+            row.revealed = None;
         }
     }
 
     fn select_vertical_tab(&mut self, index: usize) {
         if self.tabs.select(index) {
             self.reset_view();
+            self.reveal_selected_vertical_tab();
+        }
+    }
+
+    fn reveal_selected_vertical_tab(&self) {
+        let selected = self.tabs.selected().map(|entry| entry.id());
+        let index = self
+            .tabs
+            .entries()
+            .iter()
+            .position(|entry| Some(entry.id()) == selected);
+        if let Some(index) = index {
+            self.sidebar_scroll.scroll_to_item(index);
         }
     }
 
@@ -355,6 +383,7 @@ impl Trestle {
             Ok((id, name)) => {
                 self.tabs.add(name, PaneTree::new(id));
                 self.reset_view();
+                self.reveal_selected_vertical_tab();
             }
             Err(error) => eprintln!("could not start a shell: {error}"),
         }
@@ -476,8 +505,12 @@ impl Trestle {
     }
 
     fn close_tab(&mut self, tab: SessionId, cx: &mut Context<Self>) {
+        let was_selected = self.tabs.selected().map(|entry| entry.id()) == Some(tab);
         let closed = self.take_tab_sessions(tab);
         self.reset_view();
+        if was_selected {
+            self.reveal_selected_vertical_tab();
+        }
         self.finish_closing(closed, cx);
     }
 
@@ -567,7 +600,7 @@ impl Trestle {
                         MouseButton::Left,
                         cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
                             cx.stop_propagation();
-                            this.focus_session(session);
+                            this.select_session(session);
                             cx.notify();
                         }),
                     )
@@ -757,7 +790,9 @@ impl Render for Trestle {
             .map(|(index, entry)| {
                 let (label, markers) = tab_contents(entry.name(), entry.value(), &self.sessions);
                 div()
+                    .debug_selector(move || format!("vertical-tab-{index}"))
                     .flex()
+                    .flex_shrink_0()
                     .justify_between()
                     .gap_2()
                     .px_2()
@@ -778,12 +813,20 @@ impl Render for Trestle {
             });
         let sidebar_panel = div()
             .debug_selector(|| "sidebar-panel".into())
-            .flex()
-            .flex_col()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .bg(rgb(0x181818))
-            .children(sidebar);
+            .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
+            .child(
+                div()
+                    .id("vertical-tabs")
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .children(sidebar),
+            );
         let toggle_symbol = div()
             .flex()
             .size(px(14.))
@@ -1413,6 +1456,26 @@ mod tests {
     }
 
     #[gpui::test]
+    fn selecting_the_selected_tab_again_scrolls_it_back_into_view(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t ctrl-1");
+        let row = cx
+            .debug_bounds(pane_element(pane, "tabs"))
+            .expect("tab row is on screen");
+        cx.simulate_event(ScrollEvent {
+            position: row.center(),
+            delta: ScrollDelta::Lines(point(0.0, -500.0)),
+            ..Default::default()
+        });
+        assert!(!tab_in_view(cx, pane, 0));
+
+        cx.simulate_keystrokes("ctrl-1");
+
+        assert!(tab_in_view(cx, pane, 0));
+    }
+
+    #[gpui::test]
     fn the_plus_button_stays_in_a_pane_that_is_full_of_tabs(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
@@ -1525,6 +1588,41 @@ mod tests {
                 columns > 0 && rows > 0
             })
         }));
+    }
+
+    fn vertical_tab_in_view(cx: &mut VisualTestContext, index: usize) -> bool {
+        let sidebar = cx
+            .debug_bounds("sidebar-panel")
+            .expect("sidebar is on screen");
+        let tab = cx
+            .debug_bounds(format!("vertical-tab-{index}").leak())
+            .expect("vertical tab is drawn");
+        tab.top() >= sidebar.top() && tab.bottom() <= sidebar.bottom()
+    }
+
+    #[gpui::test]
+    fn the_sidebar_scrolls_to_the_selected_vertical_tab(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_resize(size(px(800.), px(200.)));
+        for _ in 1..10 {
+            cx.simulate_keystrokes("cmd-n");
+        }
+        assert!(vertical_tab_in_view(cx, 9));
+
+        cx.simulate_keystrokes("cmd-1");
+        assert!(vertical_tab_in_view(cx, 0));
+
+        let sidebar = cx
+            .debug_bounds("sidebar-panel")
+            .expect("sidebar is on screen");
+        cx.simulate_event(ScrollEvent {
+            position: sidebar.center(),
+            delta: ScrollDelta::Lines(point(0.0, -500.5)),
+            ..Default::default()
+        });
+        assert!(vertical_tab_in_view(cx, 9));
+        assert_eq!(view.read_with(cx, |this, _| this.scroll_remainder), 0.0);
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(0));
     }
 
     #[gpui::test]
