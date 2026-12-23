@@ -5192,7 +5192,7 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trestle-app"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -5203,18 +5203,18 @@ dependencies = [
 
 [[package]]
 name = "trestle-cli"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "trestle-core",
 ]
 
 [[package]]
 name = "trestle-core"
-version = "0.9.0"
+version = "0.9.1"
 
 [[package]]
 name = "trestle-term"
-version = "0.9.0"
+version = "0.9.1"
 dependencies = [
  "alacritty_terminal",
  "libc",
