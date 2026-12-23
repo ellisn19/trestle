@@ -1,3 +1,4 @@
+mod drawing;
 mod look;
 mod window_drag;
 
@@ -8,10 +9,11 @@ use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use drawing::{close_symbol, paint_shape, plus_symbol, toggle_symbol};
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
     KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
-    Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
+    Render, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
     WindowControlArea, WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb,
     size,
 };
@@ -125,11 +127,7 @@ fn status_cell(status: Status, width: usize, height: usize) -> Div {
         })
 }
 
-fn title_bar_button(
-    name: &'static str,
-    symbol: impl IntoElement,
-    action: impl Action + Clone,
-) -> Div {
+fn title_bar_button(name: &'static str, symbol: Div, action: impl Action + Clone) -> Div {
     div()
         .debug_selector(move || name.to_owned())
         .flex()
@@ -138,7 +136,6 @@ fn title_bar_button(
         .flex_shrink_0()
         .size(px(24.))
         .rounded_sm()
-        .text_color(rgb(look::TEXT))
         .hover(|style| style.bg(rgb(look::HOVER)))
         .on_mouse_down(
             MouseButton::Left,
@@ -147,7 +144,7 @@ fn title_bar_button(
                 window.dispatch_action(action.boxed_clone(), cx);
             },
         )
-        .child(symbol)
+        .child(symbol.debug_selector(move || format!("{name}-drawing")))
 }
 
 fn id_label(session: SessionId) -> String {
@@ -201,12 +198,6 @@ fn paint_status_dial(status: Status, bounds: Bounds<Pixels>, window: &mut Window
             tick.line_to(point(centre.x + px(1.4), centre.y - px(1.)));
             paint_shape(tick, colour, window);
         }
-    }
-}
-
-fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {
-    if let Ok(path) = shape.build() {
-        window.paint_path(path, colour);
     }
 }
 
@@ -779,7 +770,9 @@ impl Trestle {
                                             },
                                         ),
                                     )
-                                    .child("×"),
+                                    .child(close_symbol().debug_selector(move || {
+                                        format!("pane-{pane_id}-close-tab-{index}-drawing")
+                                    })),
                             ),
                     )
             });
@@ -790,7 +783,6 @@ impl Trestle {
             .flex_shrink_0()
             .size(px(20.))
             .rounded_sm()
-            .text_color(rgb(look::TEXT))
             .hover(|style| style.bg(rgb(look::HOVER)))
             .debug_selector(move || format!("pane-{pane_id}-new-tab"))
             .on_mouse_down(
@@ -802,7 +794,9 @@ impl Trestle {
                     cx.notify();
                 }),
             )
-            .child("+");
+            .child(
+                plus_symbol(9.0).debug_selector(move || format!("pane-{pane_id}-new-tab-drawing")),
+            );
         div()
             .flex()
             .items_center()
@@ -983,19 +977,6 @@ impl Render for Trestle {
                     .track_scroll(&self.sidebar_scroll)
                     .children(sidebar),
             );
-        let toggle_symbol = div()
-            .flex()
-            .size(px(14.))
-            .border_1()
-            .border_color(rgb(0xbbbbbb))
-            .rounded_sm()
-            .child(
-                div()
-                    .h_full()
-                    .w(px(5.))
-                    .border_r_1()
-                    .border_color(rgb(0xbbbbbb)),
-            );
         let title_bar_buttons = div()
             .id("title-bar-buttons")
             .flex()
@@ -1009,12 +990,12 @@ impl Render for Trestle {
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .child(title_bar_button(
                 "title-tab-list-toggle",
-                toggle_symbol,
+                toggle_symbol(),
                 ToggleTabList,
             ))
             .child(title_bar_button(
                 "title-new-vertical-tab",
-                "+",
+                plus_symbol(11.0),
                 NewVerticalTab,
             ));
         let toolbar = div()
@@ -2181,6 +2162,29 @@ mod tests {
                 .all(|pair| pair[0].left() < pair[1].left())
         );
         assert!(cx.debug_bounds("title-tab-layout").is_none());
+    }
+
+    #[gpui::test]
+    fn each_button_holds_a_centred_drawing_and_keeps_its_click_area(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        for (button, side) in [
+            ("title-tab-list-toggle", 24.),
+            ("title-new-vertical-tab", 24.),
+            (pane_element(pane, "new-tab"), 20.),
+            (pane_element(pane, "close-tab-0"), 16.),
+        ] {
+            let area = cx.debug_bounds(button).expect("the button is drawn");
+            assert_eq!(area.size, size(px(side), px(side)), "{button}");
+            let drawing = cx
+                .debug_bounds(format!("{button}-drawing").leak())
+                .unwrap_or_else(|| panic!("{button} holds no drawing"));
+            let offset = drawing.center() - area.center();
+            assert!(
+                offset.x.abs() <= px(0.5) && offset.y.abs() <= px(0.5),
+                "{drawing:?} is not in the middle of {area:?}"
+            );
+        }
     }
 
     #[gpui::test]
