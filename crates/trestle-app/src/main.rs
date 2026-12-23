@@ -26,6 +26,7 @@ const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
+const SIDEBAR_MARKERS_MAX_WIDTH: f32 = 96.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const TAB_WIDTH: f32 = 160.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
@@ -45,14 +46,23 @@ fn tab_contents(name: &str, tree: &PaneTree, sessions: &SessionList<Session>) ->
     let markers = tree
         .leaves()
         .into_iter()
-        .filter_map(|id| sessions.get(id))
-        .map(|session| {
-            let (symbol, colour) = status_marker(session.status());
-            div().text_color(rgb(colour)).child(symbol)
+        .filter_map(|id| Some((id, sessions.get(id)?.status())))
+        .map(|(id, status)| {
+            let (symbol, colour) = status_marker(status);
+            div()
+                .debug_selector(move || format!("marker-{id}-{status}"))
+                .text_color(rgb(colour))
+                .child(symbol)
         });
     (
         div().min_w_0().truncate().child(name.to_owned()),
-        div().flex().flex_shrink_0().gap_1().children(markers),
+        div()
+            .flex()
+            .flex_wrap()
+            .flex_shrink_0()
+            .max_w(px(SIDEBAR_MARKERS_MAX_WIDTH))
+            .gap_1()
+            .children(markers),
     )
 }
 
@@ -1413,6 +1423,53 @@ mod tests {
             .expect("plus button is drawn");
 
         assert!(plus.right() <= px(800.), "{plus:?} is outside the window");
+    }
+
+    fn waiting_marker_is_in_the_sidebar(
+        view: &Entity<Trestle>,
+        cx: &mut VisualTestContext,
+        session: SessionId,
+    ) -> bool {
+        wait_until(view, cx, |this| {
+            this.sessions
+                .get(session)
+                .is_some_and(|session| session.status() == Status::WaitingForInput)
+        });
+        let sidebar = cx
+            .debug_bounds("sidebar-panel")
+            .expect("sidebar is on screen");
+        let name = format!("marker-{session}-{}", Status::WaitingForInput).leak();
+        cx.debug_bounds(name).is_some_and(|marker| {
+            marker.left() >= sidebar.left() && marker.right() <= sidebar.right()
+        })
+    }
+
+    #[gpui::test]
+    fn a_session_waiting_in_an_unselected_tab_is_marked_in_the_sidebar(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let hidden = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t");
+
+        assert!(waiting_marker_is_in_the_sidebar(&view, cx, hidden));
+    }
+
+    #[gpui::test]
+    fn every_marker_of_a_vertical_tab_with_twenty_sessions_fits_the_sidebar(
+        cx: &mut TestAppContext,
+    ) {
+        let (view, cx) = open_window(cx);
+        for _ in 1..20 {
+            cx.simulate_keystrokes("cmd-t");
+        }
+        let sessions = view.read_with(cx, |this, _| pane_tabs(this).concat());
+        assert_eq!(sessions.len(), 20);
+
+        for session in sessions {
+            assert!(
+                waiting_marker_is_in_the_sidebar(&view, cx, session),
+                "the marker of session {session} is outside the sidebar"
+            );
+        }
     }
 
     #[gpui::test]
