@@ -26,6 +26,10 @@ pub fn bar_colour(focused: bool) -> u32 {
     if focused { ACCENT } else { LINE }
 }
 
+pub fn track_colour(playing: bool) -> u32 {
+    if playing { LABEL } else { LINE }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -41,6 +45,12 @@ mod tests {
     fn only_the_focused_pane_has_a_visible_outline() {
         assert_eq!(outline_colour(true), 0x454a7c);
         assert_eq!(outline_colour(false), SURFACE);
+    }
+
+    #[test]
+    fn a_paused_track_is_dimmer_than_a_playing_one() {
+        assert_eq!(track_colour(true), 0x6a6f9e);
+        assert_eq!(track_colour(false), 0x454a7c);
     }
 
     #[test]

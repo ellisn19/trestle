@@ -2,7 +2,7 @@ use gpui::{
     Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, fill, point, prelude::*, px, rgb,
     size,
 };
-use trestle_term::{Direction, Junction};
+use trestle_term::{Direction, Junction, Track};
 
 use crate::look;
 use crate::system_stats::{HISTORY_LENGTH, History, SystemStats};
@@ -183,6 +183,17 @@ pub fn stats_view(stats: &SystemStats) -> Div {
             .h(px(GRAPH_HEIGHT)),
         )
         .child(percentage(memory))
+}
+
+pub fn track_view(track: &Track, max_width: f32) -> Div {
+    div()
+        .debug_selector(|| "track".into())
+        .flex()
+        .items_center()
+        .max_w(px(max_width))
+        .text_size(px(10.))
+        .text_color(rgb(look::track_colour(track.playing)))
+        .child(div().min_w_0().truncate().child(track.text.clone()))
 }
 
 fn percentage(value: f32) -> Div {
