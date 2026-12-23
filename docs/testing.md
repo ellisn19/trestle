@@ -107,7 +107,7 @@ Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or r
 Run by hand after changes to the sidebar, session list, or shortcut code. Record the result below with the date and commit.
 
 1. Start the app. Expect one sidebar entry with the shell name, selected.
-2. Press Cmd+T. Expect a second entry, selected, with a new shell.
+2. Press Cmd+N. Expect a second entry, selected, with a new shell.
 3. Press Cmd+1. Expect the first entry selected and its output shown.
 4. Press Cmd+W. Expect the selected entry removed and the other session shown.
 5. Type `exit` in a session with another session open. Expect its entry to stay, marked finished, and the app still running. Press Cmd+W and expect the entry removed. Close the last session with Cmd+W. Expect the app to quit (`pgrep -fl trestle-app` finds nothing).
@@ -152,7 +152,7 @@ Run by hand after changes to status detection, the sidebar, or session closing. 
 
 1. Start the app and leave the prompt alone for two seconds. Expect an amber diamond in the sidebar row.
 2. Run `while :; do date; sleep 0.2; done`. Expect a green circle.
-3. Press Cmd+T, run `sleep 4; exit`, then press Cmd+1 straight away. Expect the second row to show a green circle, then a hollow grey circle once the shell exits, without selecting it.
+3. Press Cmd+N, run `sleep 4; exit`, then press Cmd+1 straight away. Expect the second row to show a green circle, then a hollow grey circle once the shell exits, without selecting it.
 4. Press Ctrl+C, then Cmd+D, and run `sleep 60` in the new pane. Expect two markers in the first row: an amber diamond, then a green circle.
 5. Press Cmd+2 and type. Expect the old output still shown, no cursor, and no typed text. Press Cmd+W. Expect the row removed.
 6. Press Cmd+W to close the `sleep` pane, then run `exit` in the last session. Expect the app to stay open and show a hollow grey circle. Press Cmd+W. Expect the app to quit.
@@ -191,34 +191,38 @@ Run by hand after changes to the `trestle` command, the control socket, or how t
 
 **Not tested yet:** a caller from another user account, which the app refuses by user id.
 
-## Horizontal tabs check (issue #11)
+## Nested tabs check (issue #28)
 
-Run by hand after changes to the tab bar, the layouts, or how tabs close. Use real mouse clicks, and record the result below with the date and commit.
+Run by hand after changes to the tab rows, the pane layout, the shortcuts, or how tabs close. Use real mouse clicks. `echo $TRESTLE_SESSION_ID` shows which session is receiving the typing. Record the result below with the date and commit.
 
-1. Start the app and press Cmd+B. Expect a tab bar in place of the sidebar, no sidebar button, and a terminal that is wider and one row shorter (`stty size`).
-2. Open a second tab with Cmd+T and a third with the plus button. Click each one. Expect only that tab's own output.
-3. Split a tab, start `nohup sleep 43301 >/dev/null 2>&1 &` in each pane, then click the tab's close button. Expect both jobs to end and the other tabs to stay.
-4. Open tabs until there are twelve. Expect the bar to scroll to the newest one. Press Cmd+1. Expect it to scroll back.
-5. Run `seq 1 200`, then scroll over the bar. Expect the bar to move and the terminal to stay still.
-6. Run `trestle open 'sleep 300'`. Expect a new tab, and the selected tab to stay selected.
-7. Close every tab with its close button. Expect the app to quit after the last one.
+1. Start the app and press Cmd+T twice. Expect three tabs in the pane, one entry in the sidebar with three markers, and the same `stty size` as before.
+2. Press Ctrl+1 to Ctrl+3, then click each tab. Expect each one to show only its own session, and no digits in the shell. If nothing happens, check that macOS is not using the keys to switch desktops.
+3. Press Cmd+D, then Cmd+T. Expect the new tab in the right pane only. Select tabs in one pane. Expect the other pane to stay as it is.
+4. Press Cmd+N, then Cmd+1. Expect the first vertical tab with the same tabs and panes as before.
+5. Click the close button on a tab that is not selected. Expect only that session to end. Press Cmd+W. Expect the shown session to end.
+6. Make the window as small as it goes with a split open, then restore it. Expect the app to stay open.
+7. Press Cmd+Shift+W. Expect every session in that vertical tab to end.
+8. Open tabs until there are nine. Expect the row to scroll to the newest and the markers to wrap inside the sidebar. Press Ctrl+1. Expect the row to scroll back. Run `seq 1 200`, then scroll over the row. Expect the row to move and the terminal to stay still.
+9. Click the plus button in a pane, then the one in the title bar. Expect a horizontal tab, then a vertical tab.
+10. Run `trestle open`. Expect a new vertical tab, and the selected tab to stay selected. Close the new session with `trestle close`.
+11. Start `(trap true HUP; exec sleep 43777) &` in a tab, select another tab, and press Cmd+Q. Expect the app to exit with no `sleep` left.
 
-Names that do not fit are cut short with an ellipsis. To see one, start the app with `SHELL` set to a link with a long name.
-
-**Result (2026-12-21, commit 1ae2561):** all seven steps passed. Step 5 was run once and the others twice. Some scripted key presses did not reach the app: the first few in an earlier run, which was discarded, and one Cmd+T in a later run. A separate test of 128 presses lost none, 64 of them on the build before this change. The cause is not known.
+**Result (2026-12-22, commit c72d8ee, macOS 27.3):** all eleven steps passed with scripted keys and mouse events. The run was split into parts because another program took the focus. In step 6 the window was set to 170 by 60 points. On the build before this change, a split window that small crashed the app in a window test.
 
 ## Title bar check (issue #12)
 
 Run by hand after changes to the title bar or its buttons. Scripted mouse events work if they are posted at the system level. Record the result below with the date and commit.
 
-1. Start the app. Expect three buttons beside the traffic lights: the tab list toggle, a plus, and the layout button.
-2. Click the toggle twice. Expect the sidebar to hide and come back, and the terminal to widen and narrow. Click the layout button and repeat. Expect the same of the tab bar, with the terminal gaining and losing one row.
-3. Click the plus and type straight away. Expect a new session that receives the typing.
+1. Start the app. Expect two buttons beside the traffic lights: the sidebar toggle and a plus.
+2. Click the toggle twice. Expect the sidebar to hide and come back, and the terminal to widen and narrow.
+3. Click the plus and type straight away. Expect a new vertical tab that receives the typing.
 4. Drag from each button. Expect the window to stay where it is. Rest the pointer on a button, type a few letters, then drag from it. Expect the same.
 5. Drag from the bare title bar. Expect the window to move.
 6. Double-click the bare title bar twice. Expect the window to zoom and return, or whatever the macOS title bar setting says.
 
 **Result (2026-12-22, commit d35edac, macOS 27.3):** all six steps passed with scripted mouse events. The same double-click also zoomed an ordinary macOS window. Dragging was also confirmed by hand.
+
+**Result (2026-12-22, commit c72d8ee, macOS 27.3):** steps 1, 3, and 5 passed after the layout button was removed. Dragging from the toggle left the window where it was. The rest of step 4, and steps 2 and 6, were not repeated.
 
 ## Not tested yet
 

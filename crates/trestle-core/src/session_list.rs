@@ -28,6 +28,14 @@ pub struct SessionList<T> {
     counter: u64,
 }
 
+pub(crate) fn selected_after_removal(selected: usize, removed: usize, remaining: usize) -> usize {
+    if selected > removed {
+        selected - 1
+    } else {
+        selected.min(remaining - 1)
+    }
+}
+
 impl<T> SessionList<T> {
     pub fn new() -> Self {
         Self {
@@ -96,12 +104,11 @@ impl<T> SessionList<T> {
     pub fn close(&mut self, id: SessionId) -> Option<T> {
         let index = self.entries.iter().position(|entry| entry.id == id)?;
         let removed = self.entries.remove(index);
-        self.selected = match self.selected {
-            _ if self.entries.is_empty() => None,
-            Some(selected) if selected > index => Some(selected - 1),
-            Some(selected) if selected == index => Some(index.min(self.entries.len() - 1)),
-            other => other,
-        };
+        let remaining = self.entries.len();
+        self.selected = self
+            .selected
+            .filter(|_| remaining > 0)
+            .map(|selected| selected_after_removal(selected, index, remaining));
         Some(removed.value)
     }
 }
