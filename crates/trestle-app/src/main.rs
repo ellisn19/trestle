@@ -1,5 +1,6 @@
 mod drawing;
 mod look;
+mod system_stats;
 mod window_drag;
 
 use std::collections::HashMap;
@@ -19,6 +20,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use look::{bar_colour, outline_colour, status_colour};
+use system_stats::SystemStats;
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
     Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
@@ -44,6 +46,7 @@ const DIAL_SIZE: f32 = 10.0;
 const DIAL_STROKE: f32 = 1.5;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
+const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
 fn terminal_cell_width(cx: &App) -> f32 {
     let text_system = cx.text_system();
@@ -300,6 +303,7 @@ struct Trestle {
     focus_handle: FocusHandle,
     scroll_remainder: f32,
     tab_list_visible: bool,
+    stats: SystemStats,
 }
 
 impl Trestle {
@@ -327,6 +331,19 @@ impl Trestle {
                     if redraw {
                         cx.notify();
                     }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STATS_INTERVAL).await;
+                let alive = this.update(cx, |this: &mut Trestle, cx| {
+                    this.stats.refresh();
+                    cx.notify();
                 });
                 if alive.is_err() {
                     break;
@@ -366,6 +383,7 @@ impl Trestle {
             focus_handle,
             scroll_remainder: 0.0,
             tab_list_visible: true,
+            stats: SystemStats::new(),
         }
     }
 
@@ -1032,7 +1050,19 @@ impl Render for Trestle {
                     window.titlebar_double_click();
                 }
             })
-            .child(title_bar_buttons);
+            .child(title_bar_buttons)
+            .child(
+                div()
+                    .debug_selector(|| "system-stats".into())
+                    .ml_auto()
+                    .text_size(px(10.))
+                    .text_color(rgb(look::LABEL))
+                    .child(format!(
+                        "CPU {:.0}% MEM {:.0}%",
+                        self.stats.cpu(),
+                        self.stats.memory()
+                    )),
+            );
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
@@ -2299,6 +2329,25 @@ mod tests {
                 "{drawing:?} is not in the middle of {area:?}"
             );
         }
+    }
+
+    #[gpui::test]
+    fn the_title_bar_shows_cpu_and_memory(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        let stats = cx.debug_bounds("system-stats").expect("stats are drawn");
+        assert!(stats.bottom() <= px(TOOLBAR_HEIGHT));
+        assert!(stats.right() <= px(800.));
+    }
+
+    #[gpui::test]
+    fn cpu_use_is_read_every_two_seconds(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        assert_eq!(view.read_with(cx, |this, _| this.stats.cpu()), 0.0);
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+
+        assert!(view.read_with(cx, |this, _| this.stats.cpu()) > 0.0);
     }
 
     #[gpui::test]

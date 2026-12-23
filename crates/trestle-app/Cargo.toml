@@ -10,6 +10,7 @@ gpui = "=0.3.0"
 gpui_platform = { version = "=0.3.0", features = ["font-kit"] }
 objc2 = "=0.6.5"
 raw-window-handle = "=0.6.2"
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system"] }
 trestle-term = { path = "../trestle-term" }
 
 [dev-dependencies]
