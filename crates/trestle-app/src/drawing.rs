@@ -1,0 +1,254 @@
+use gpui::{
+    Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, fill, point, prelude::*, px, rgb,
+    size,
+};
+use trestle_term::{Direction, Junction};
+
+use crate::look;
+use crate::system_stats::{HISTORY_LENGTH, History, SystemStats};
+
+const TOGGLE_SIZE: f32 = 14.0;
+const CLOSE_SIZE: f32 = 7.0;
+const THIN: f32 = 1.0;
+const THICK: f32 = 2.0;
+const TICK_ARM: f32 = 7.0;
+pub const BRIDGE_HEIGHT: f32 = 130.0;
+pub const STATS_WIDTH: f32 = 252.0;
+const GRAPH_HEIGHT: f32 = 10.0;
+const GAUGE_MARKS: usize = 16;
+
+type Line = [(f32, f32); 2];
+
+pub fn toggle_symbol() -> Div {
+    div()
+        .flex()
+        .size(px(TOGGLE_SIZE))
+        .border_1()
+        .border_color(rgb(look::LABEL))
+        .rounded_sm()
+        .child(
+            div()
+                .h_full()
+                .w(px(5.))
+                .border_r_1()
+                .border_color(rgb(look::LABEL)),
+        )
+}
+
+pub fn plus_symbol(length: f32) -> Div {
+    let line = || div().absolute().bg(rgb(look::LABEL));
+    let middle = (length - THIN) / 2.0;
+    div()
+        .relative()
+        .size(px(length))
+        .child(line().left_0().top(px(middle)).w_full().h(px(THIN)))
+        .child(line().left(px(middle)).top_0().w(px(THIN)).h_full())
+}
+
+pub fn close_symbol() -> Div {
+    let lines = [
+        [(0.0, 0.0), (CLOSE_SIZE, CLOSE_SIZE)],
+        [(CLOSE_SIZE, 0.0), (0.0, CLOSE_SIZE)],
+    ];
+    div().size(px(CLOSE_SIZE)).child(
+        canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                paint_lines(&lines, THIN, look::LABEL, bounds, window);
+            },
+        )
+        .size_full(),
+    )
+}
+
+pub fn tick(junction: Junction, cell_width: f32, line_height: f32) -> Div {
+    let Junction { column, row, arms } = junction;
+    div()
+        .absolute()
+        .left(px(column as f32 * cell_width))
+        .top(px(row as f32 * line_height))
+        .children(arms.into_iter().map(|arm| {
+            let (left, top, width, height) = match arm {
+                Direction::Up => (0.0, -TICK_ARM, THIN, TICK_ARM),
+                Direction::Down => (0.0, 0.0, THIN, TICK_ARM),
+                Direction::Left => (-TICK_ARM, 0.0, TICK_ARM, THIN),
+                Direction::Right => (0.0, 0.0, TICK_ARM, THIN),
+            };
+            div()
+                .debug_selector(move || format!("tick-{column}-{row}-{arm:?}"))
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .bg(rgb(look::ACCENT))
+        }))
+}
+
+pub fn bridge() -> Div {
+    div()
+        .debug_selector(|| "bridge".into())
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .h(px(BRIDGE_HEIGHT))
+        .px_3()
+        .pt_3()
+        .child(
+            canvas(
+                |_, _, _| {},
+                |bounds, _, window, _| paint_bridge(bounds, window),
+            )
+            .w_full()
+            .h(px(68.)),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .pt_4()
+                .text_size(px(10.))
+                .text_color(rgb(look::LABEL))
+                .child("TRESTLE")
+                .child(concat!("V", env!("CARGO_PKG_VERSION"))),
+        )
+}
+
+fn paint_bridge(bounds: Bounds<Pixels>, window: &mut Window) {
+    const DECK: f32 = 5.0;
+    const GROUND: f32 = 56.0;
+    let width = f32::from(bounds.size.width);
+
+    let mut blocks = vec![
+        (0.0, 0.0, width, THICK),
+        (0.0, DECK, width, THIN),
+        (-4.0, GROUND, width + 8.0, THICK),
+    ];
+    blocks.extend((0..18).map(|tie| {
+        let left = 3.0 + tie as f32 * (width - 7.0) / 17.0;
+        (left.round(), 0.0, THIN, DECK)
+    }));
+    blocks.extend((0..37).map(|mark| {
+        let left = mark as f32 * (width - THIN) / 36.0;
+        let height = if mark % 6 == 0 { 7.0 } else { 3.0 };
+        (left.round(), GROUND + 4.0, THIN, height)
+    }));
+    for block in blocks {
+        paint_block(block, look::LINE, bounds, window);
+    }
+
+    let mut legs = Vec::new();
+    let mut braces = Vec::new();
+    for trestle in 0..4 {
+        let centre = 14.0 + trestle as f32 * (width - 28.0) / 3.0;
+        let (top_left, top_right) = ((centre - 6.0, DECK), (centre + 6.0, DECK));
+        let (foot_left, foot_right) = ((centre - 11.0, GROUND), (centre + 11.0, GROUND));
+        legs.extend([[top_left, foot_left], [top_right, foot_right]]);
+        braces.extend([[top_left, foot_right], [top_right, foot_left]]);
+    }
+    paint_lines(&legs, THICK, look::LINE, bounds, window);
+    paint_lines(&braces, THIN, look::LINE, bounds, window);
+}
+
+pub fn stats_view(stats: &SystemStats) -> Div {
+    let history = stats.cpu_history();
+    let memory = stats.memory();
+    div()
+        .debug_selector(|| "system-stats".into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .w(px(STATS_WIDTH))
+        .text_size(px(10.))
+        .text_color(rgb(look::LABEL))
+        .child("CPU")
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_history(&history, bounds, window),
+            )
+            .w(px(HISTORY_LENGTH as f32 * 4.0 - 2.0))
+            .h(px(GRAPH_HEIGHT)),
+        )
+        .child(percentage(stats.cpu()))
+        .child(div().pl_1().child("MEM"))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_gauge(memory, bounds, window),
+            )
+            .w(px(GAUGE_MARKS as f32 * 3.0 - 2.0))
+            .h(px(GRAPH_HEIGHT)),
+        )
+        .child(percentage(memory))
+}
+
+fn percentage(value: f32) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .justify_end()
+        .w(px(25.))
+        .child(format!("{value:.0}%"))
+}
+
+fn paint_history(history: &History, bounds: Bounds<Pixels>, window: &mut Window) {
+    for (index, reading) in history.iter().enumerate() {
+        let height = reading.sqrt().round().clamp(THIN, GRAPH_HEIGHT);
+        let colour = if index + 1 == HISTORY_LENGTH {
+            look::LABEL
+        } else {
+            look::LINE
+        };
+        let bar = (index as f32 * 4.0, GRAPH_HEIGHT - height, THICK, height);
+        paint_block(bar, colour, bounds, window);
+    }
+}
+
+fn paint_gauge(value: f32, bounds: Bounds<Pixels>, window: &mut Window) {
+    let used = (value / 100.0 * GAUGE_MARKS as f32).round() as usize;
+    for index in 0..GAUGE_MARKS {
+        let height = if index % 5 == 0 { 9.0 } else { 6.0 };
+        let colour = if index < used {
+            look::LABEL
+        } else {
+            look::HOVER
+        };
+        let mark = (index as f32 * 3.0, GRAPH_HEIGHT - height, THIN, height);
+        paint_block(mark, colour, bounds, window);
+    }
+}
+
+fn paint_block(
+    (left, top, width, height): (f32, f32, f32, f32),
+    colour: u32,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let origin = bounds.origin + point(px(left), px(top));
+    let block = Bounds::new(origin, size(px(width), px(height)));
+    window.paint_quad(fill(block, rgb(colour)));
+}
+
+pub fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {
+    if let Ok(path) = shape.build() {
+        window.paint_path(path, colour);
+    }
+}
+
+fn paint_lines(
+    lines: &[Line],
+    width: f32,
+    colour: u32,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let mut path = PathBuilder::stroke(px(width));
+    for [from, to] in lines {
+        path.move_to(bounds.origin + point(px(from.0), px(from.1)));
+        path.line_to(bounds.origin + point(px(to.0), px(to.1)));
+    }
+    paint_shape(path, rgb(colour), window);
+}

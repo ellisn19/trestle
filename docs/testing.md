@@ -151,11 +151,11 @@ Run by hand after changes to the cursor or pane drawing code. Activate the app b
 Run by hand after changes to status detection, the sidebar, or session closing. Activate the app before each keystroke, and record the result below with the date and commit.
 
 1. Start the app and leave the prompt alone for two seconds. Expect a filled amber cell in the sidebar row, and an amber dial with two bars on the tab.
-2. Run `while :; do date; sleep 0.2; done`. Expect a green outline with a dot in the sidebar, and a green dial with a filled quarter on the tab.
-3. Press Cmd+N, run `sleep 4; exit`, then press Cmd+1 straight away. Expect the second row to show a green outline with a dot, then an empty grey outline once the shell exits, without selecting it.
-4. Press Ctrl+C, then Cmd+D, and run `sleep 60` in the new pane. Expect two cells side by side in the first row: a filled amber one, then a green outline with a dot.
+2. Run `while :; do date; sleep 0.2; done`. Expect a teal outline with a dot in the sidebar, and a teal dial with a filled quarter on the tab.
+3. Press Cmd+N, run `sleep 4; exit`, then press Cmd+1 straight away. Expect the second row to show a teal outline with a dot, then an empty muted lavender outline once the shell exits, without selecting it.
+4. Press Ctrl+C, then Cmd+D, and run `sleep 60` in the new pane. Expect two cells side by side in the first row: a filled amber one, then a teal outline with a dot.
 5. Press Cmd+2 and type. Expect the old output still shown, no cursor, and no typed text. Press Cmd+W. Expect the row removed.
-6. Press Cmd+W to close the `sleep` pane, then run `exit` in the last session. Expect the app to stay open and show an empty grey outline. Press Cmd+W. Expect the app to quit.
+6. Press Cmd+W to close the `sleep` pane, then run `exit` in the last session. Expect the app to stay open and show an empty muted lavender outline. Press Cmd+W. Expect the app to quit.
 
 **Result (2026-12-21, commit a18a3fc):** all six steps passed. Keystrokes were sent through System Events and checked with screen captures. The one second limit for finished is covered by an integration test, not by this check.
 
@@ -223,6 +223,24 @@ Run by hand after changes to the pane map, the tabs, or the status colours. The 
 **Result (2026-12-22, commit 7bcc3f6, macOS 27.3):** all six steps passed on a Retina display, checked with window captures. A temporary build opened the panes at launch in place of the shortcuts, with the same drawing code.
 
 **Not tested yet:** a display that is not Retina.
+
+## Look check (issue #34)
+
+Run by hand after changes to the colours, the line drawings, the bridge, or the CPU and memory display. The simulated window does not draw, so only this check shows how they look. Record the result below with the date and commit.
+
+1. Split a pane, then open a second tab in one half. Expect a lavender outline around the focused pane, a bright bar along the top of its selected tab, and a dimmer bar in the other pane. Move the focus. Expect the bright bar and the outline to move with it.
+2. Open a second vertical tab. Expect the selected sidebar row to have a dark lavender background and a bar on its left edge.
+3. Look at the sidebar toggle, both plus buttons, and a close button. Expect thin lavender lines, and a lavender background under the pointer.
+4. Open one pane beside two, one above two, two above one, and a two by two grid. Fill each pane with text. Expect a tick where the panes meet, and all the text readable.
+5. Open vertical tabs until the rows reach the bridge. Expect the bridge to disappear, and to come back when tabs are closed. Expect the version in it to match Cargo.toml.
+6. Compare CPU and memory in the title bar with `top`. Memory can read lower. Make the window narrower. Expect both to disappear before they reach the buttons.
+7. Drag the window by the CPU and memory display. Expect the window to move.
+8. Leave the app idle for a minute. Expect its own CPU use to stay close to what it was before the change.
+9. Repeat steps 1 to 5 on a display that is not Retina. Expect every line to stay clear.
+
+**Result (2026-12-22, commit 46d61f0, macOS 27.3):** steps 1 to 8 passed on a Retina display, checked with window captures. A temporary build opened the panes and tabs at launch in place of the shortcuts, with the same drawing code. The pointer was tried on the sidebar toggle only. The display hid at 407 points wide and showed at 408, and the bridge hid with ten rows and came back with nine. CPU read 19% while `top` showed 18% in use. Memory read 62% while `top` counted 23 of 24 GB as used. Idle CPU use over 30 seconds was 1.8% both before and after the change, in debug builds.
+
+**Not tested yet:** step 9. Turning off `NSHighResolutionCapable` in a copy of the app bundle did not lower the resolution. A window test checks that the ticks stay clear of the text at normal resolution, but not how the lines look.
 
 ## Title bar check (issue #12)
 

@@ -1,3 +1,6 @@
+mod drawing;
+mod look;
+mod system_stats;
 mod window_drag;
 
 use std::collections::HashMap;
@@ -7,19 +10,25 @@ use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
+use drawing::{
+    BRIDGE_HEIGHT, STATS_WIDTH, bridge, close_symbol, paint_shape, plus_symbol, stats_view, tick,
+    toggle_symbol,
+};
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
     KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
-    Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
+    Render, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
     WindowControlArea, WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb,
     size,
 };
 use gpui_platform::application;
+use look::{bar_colour, outline_colour, status_colour};
+use system_stats::SystemStats;
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
     Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
-    Status, close_sessions, colour_value, command_shell, default_name, grid_size, key_bytes, runs,
-    socket_path,
+    Status, close_sessions, colour_value, command_shell, default_name, grid_size, junctions,
+    key_bytes, rows_leave_room, runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -27,6 +36,7 @@ const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
+const SIDEBAR_ROW_HEIGHT: f32 = LINE_HEIGHT + 8.0;
 const PANE_MAP_SIZE: (usize, usize) = (28, 18);
 const SMALLEST_PANE_CELL: (usize, usize) = (6, 8);
 const SINGLE_CELL_WIDTH: usize = 12;
@@ -34,10 +44,15 @@ const TOOLBAR_HEIGHT: f32 = 28.0;
 const TAB_MAX_WIDTH: f32 = 160.0;
 const TAB_HEIGHT: f32 = 28.0;
 const TAB_FONT_SIZE: f32 = 12.0;
+const BAR_THICKNESS: f32 = 2.0;
 const DIAL_SIZE: f32 = 10.0;
 const DIAL_STROKE: f32 = 1.5;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
+const TITLE_BUTTONS_WIDTH: f32 = 52.0;
+const TITLE_BAR_PADDING: f32 = 8.0;
+const STATS_GAP: f32 = 16.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
+const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
 fn terminal_cell_width(cx: &App) -> f32 {
     let text_system = cx.text_system();
@@ -99,7 +114,7 @@ fn pane_cell(cell: PaneCell) -> Div {
                 .debug_selector(move || name)
                 .text_size(px(8.))
                 .line_height(px(8.))
-                .text_color(rgb(0x181818))
+                .text_color(rgb(look::CHROME))
                 .child(count)
         }))
 }
@@ -122,11 +137,7 @@ fn status_cell(status: Status, width: usize, height: usize) -> Div {
         })
 }
 
-fn title_bar_button(
-    name: &'static str,
-    symbol: impl IntoElement,
-    action: impl Action + Clone,
-) -> Div {
+fn title_bar_button(name: &'static str, symbol: Div, action: impl Action + Clone) -> Div {
     div()
         .debug_selector(move || name.to_owned())
         .flex()
@@ -135,8 +146,7 @@ fn title_bar_button(
         .flex_shrink_0()
         .size(px(24.))
         .rounded_sm()
-        .text_color(rgb(0xdddddd))
-        .hover(|style| style.bg(rgb(0x3a3a3a)))
+        .hover(|style| style.bg(rgb(look::HOVER)))
         .on_mouse_down(
             MouseButton::Left,
             move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -144,15 +154,7 @@ fn title_bar_button(
                 window.dispatch_action(action.boxed_clone(), cx);
             },
         )
-        .child(symbol)
-}
-
-fn status_colour(status: Status) -> u32 {
-    match status {
-        Status::Running => 0x4caf50,
-        Status::WaitingForInput => 0xffb300,
-        Status::Finished => 0x9e9e9e,
-    }
+        .child(symbol.debug_selector(move || format!("{name}-drawing")))
 }
 
 fn id_label(session: SessionId) -> String {
@@ -206,12 +208,6 @@ fn paint_status_dial(status: Status, bounds: Bounds<Pixels>, window: &mut Window
             tick.line_to(point(centre.x + px(1.4), centre.y - px(1.)));
             paint_shape(tick, colour, window);
         }
-    }
-}
-
-fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {
-    if let Ok(path) = shape.build() {
-        window.paint_path(path, colour);
     }
 }
 
@@ -313,6 +309,7 @@ struct Trestle {
     focus_handle: FocusHandle,
     scroll_remainder: f32,
     tab_list_visible: bool,
+    stats: SystemStats,
 }
 
 impl Trestle {
@@ -340,6 +337,19 @@ impl Trestle {
                     if redraw {
                         cx.notify();
                     }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(STATS_INTERVAL).await;
+                let alive = this.update(cx, |this: &mut Trestle, cx| {
+                    this.stats.refresh();
+                    cx.notify();
                 });
                 if alive.is_err() {
                     break;
@@ -379,6 +389,7 @@ impl Trestle {
             focus_handle,
             scroll_remainder: 0.0,
             tab_list_visible: true,
+            stats: SystemStats::new(),
         }
     }
 
@@ -687,6 +698,7 @@ impl Trestle {
     fn tab_row(&self, pane: &Pane, cx: &Context<Self>) -> Div {
         let pane_id = pane.id();
         let selected = pane.selected();
+        let focused = self.selected_tab().map(PaneTree::focused) == Some(selected);
         let tabs = pane
             .sessions()
             .iter()
@@ -700,6 +712,7 @@ impl Trestle {
             .map(|(index, entry)| {
                 let session = entry.id();
                 div()
+                    .relative()
                     .flex()
                     .items_center()
                     .flex_shrink_0()
@@ -709,9 +722,22 @@ impl Trestle {
                     .pl_1p5()
                     .pr_0p5()
                     .border_r_1()
-                    .border_color(rgb(0x2c2c2c))
-                    .text_color(rgb(0xdddddd))
-                    .when(session == selected, |tab| tab.bg(rgb(0x3a3a3a)))
+                    .border_color(rgb(look::DIVIDER))
+                    .text_color(rgb(look::TEXT))
+                    .when(session == selected, |tab| {
+                        tab.child(
+                            div()
+                                .debug_selector(move || {
+                                    format!("pane-{pane_id}-tab-bar-{index}-{focused}")
+                                })
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w_full()
+                                .h(px(BAR_THICKNESS))
+                                .bg(rgb(bar_colour(focused))),
+                        )
+                    })
                     .debug_selector(move || format!("pane-{pane_id}-tab-{index}"))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -726,7 +752,7 @@ impl Trestle {
                             .debug_selector(move || format!("pane-{pane_id}-tab-id-{index}"))
                             .flex_shrink_0()
                             .text_size(px(10.))
-                            .text_color(rgb(0x9e9e9e))
+                            .text_color(rgb(look::ACCENT))
                             .child(id_label(session)),
                     )
                     .child(
@@ -756,7 +782,7 @@ impl Trestle {
                                     .justify_center()
                                     .size(px(16.))
                                     .rounded_sm()
-                                    .hover(|style| style.bg(rgb(0x5a5a5a)))
+                                    .hover(|style| style.bg(rgb(look::HOVER)))
                                     .debug_selector(move || {
                                         format!("pane-{pane_id}-close-tab-{index}")
                                     })
@@ -769,7 +795,9 @@ impl Trestle {
                                             },
                                         ),
                                     )
-                                    .child("×"),
+                                    .child(close_symbol().debug_selector(move || {
+                                        format!("pane-{pane_id}-close-tab-{index}-drawing")
+                                    })),
                             ),
                     )
             });
@@ -780,8 +808,7 @@ impl Trestle {
             .flex_shrink_0()
             .size(px(20.))
             .rounded_sm()
-            .text_color(rgb(0xdddddd))
-            .hover(|style| style.bg(rgb(0x3a3a3a)))
+            .hover(|style| style.bg(rgb(look::HOVER)))
             .debug_selector(move || format!("pane-{pane_id}-new-tab"))
             .on_mouse_down(
                 MouseButton::Left,
@@ -792,7 +819,9 @@ impl Trestle {
                     cx.notify();
                 }),
             )
-            .child("+");
+            .child(
+                plus_symbol(9.0).debug_selector(move || format!("pane-{pane_id}-new-tab-drawing")),
+            );
         div()
             .flex()
             .items_center()
@@ -800,7 +829,7 @@ impl Trestle {
             .w_full()
             .h(px(TAB_HEIGHT))
             .text_size(px(TAB_FONT_SIZE))
-            .bg(rgb(0x181818))
+            .bg(rgb(look::CHROME))
             .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
@@ -907,7 +936,7 @@ impl Render for Trestle {
                 .h(px(rect.rows as f32 * LINE_HEIGHT))
                 .overflow_hidden()
                 .border_1()
-                .border_color(rgb(if focused { 0x5a5a5a } else { 0x202020 }))
+                .border_color(rgb(outline_colour(focused)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
@@ -916,8 +945,18 @@ impl Render for Trestle {
                     }),
                 )
                 .child(tab_row)
-                .child(div().relative().children(rows).children(cursor_cell))
+                .child(
+                    div()
+                        .debug_selector(move || format!("pane-{session_id}-screen"))
+                        .relative()
+                        .children(rows)
+                        .children(cursor_cell),
+                )
         });
+        let pane_areas: Vec<_> = panes.iter().map(|(_, rect)| *rect).collect();
+        let ticks = junctions(&pane_areas)
+            .into_iter()
+            .map(|junction| tick(junction, cell_width, LINE_HEIGHT));
         let selected_tab = self.tabs.selected().map(|entry| entry.id());
         let sidebar = self
             .tabs
@@ -927,15 +966,25 @@ impl Render for Trestle {
             .map(|(index, entry)| {
                 div()
                     .debug_selector(move || format!("vertical-tab-{index}"))
+                    .relative()
                     .flex()
                     .flex_shrink_0()
                     .justify_between()
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .text_color(rgb(0xdddddd))
+                    .text_color(rgb(look::TEXT))
                     .when(selected_tab == Some(entry.id()), |row| {
-                        row.bg(rgb(0x3a3a3a))
+                        row.bg(rgb(look::SELECTED)).child(
+                            div()
+                                .debug_selector(move || format!("vertical-tab-bar-{index}"))
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .w(px(BAR_THICKNESS))
+                                .h_full()
+                                .bg(rgb(look::ACCENT)),
+                        )
                     })
                     .on_mouse_down(
                         MouseButton::Left,
@@ -947,35 +996,32 @@ impl Render for Trestle {
                     .child(div().min_w_0().truncate().child(entry.name().to_owned()))
                     .child(pane_map(entry.value(), &self.sessions))
             });
+        let bridge_fits = rows_leave_room(
+            self.tabs.entries().len(),
+            SIDEBAR_ROW_HEIGHT,
+            f32::from(viewport.height) - TOOLBAR_HEIGHT,
+            BRIDGE_HEIGHT,
+        );
         let sidebar_panel = div()
             .debug_selector(|| "sidebar-panel".into())
+            .flex()
+            .flex_col()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .bg(rgb(0x181818))
+            .bg(rgb(look::CHROME))
             .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
                     .id("vertical-tabs")
                     .flex()
                     .flex_col()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
                     .children(sidebar),
-            );
-        let toggle_symbol = div()
-            .flex()
-            .size(px(14.))
-            .border_1()
-            .border_color(rgb(0xbbbbbb))
-            .rounded_sm()
-            .child(
-                div()
-                    .h_full()
-                    .w(px(5.))
-                    .border_r_1()
-                    .border_color(rgb(0xbbbbbb)),
-            );
+            )
+            .when(bridge_fits, |panel| panel.child(bridge()));
         let title_bar_buttons = div()
             .id("title-bar-buttons")
             .flex()
@@ -989,28 +1035,33 @@ impl Render for Trestle {
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .child(title_bar_button(
                 "title-tab-list-toggle",
-                toggle_symbol,
+                toggle_symbol(),
                 ToggleTabList,
             ))
             .child(title_bar_button(
                 "title-new-vertical-tab",
-                "+",
+                plus_symbol(11.0),
                 NewVerticalTab,
             ));
+        let title_bar_needs =
+            TRAFFIC_LIGHT_INSET + TITLE_BUTTONS_WIDTH + STATS_GAP + STATS_WIDTH + TITLE_BAR_PADDING;
+        let stats_fit = f32::from(viewport.width) >= title_bar_needs;
         let toolbar = div()
             .flex()
             .items_center()
             .h(px(TOOLBAR_HEIGHT))
+            .justify_between()
             .pl(px(TRAFFIC_LIGHT_INSET))
-            .pr_2()
-            .bg(rgb(0x181818))
+            .pr(px(TITLE_BAR_PADDING))
+            .bg(rgb(look::CHROME))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                 if event.click_count == 2 {
                     window.titlebar_double_click();
                 }
             })
-            .child(title_bar_buttons);
+            .child(title_bar_buttons)
+            .when(stats_fit, |bar| bar.child(stats_view(&self.stats)));
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
@@ -1086,7 +1137,7 @@ impl Render for Trestle {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(0x202020))
+            .bg(rgb(look::SURFACE))
             .font_family("Menlo")
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
@@ -1097,7 +1148,14 @@ impl Render for Trestle {
                     .flex_1()
                     .min_h_0()
                     .when(self.tab_list_visible, |body| body.child(sidebar_panel))
-                    .child(div().relative().flex_1().h_full().children(pane_views)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .h_full()
+                            .children(pane_views)
+                            .children(ticks),
+                    ),
             )
     }
 }
@@ -1630,6 +1688,51 @@ mod tests {
         assert!(name.right() <= status.left());
     }
 
+    fn tab_bar(
+        cx: &mut VisualTestContext,
+        pane: SessionId,
+        index: usize,
+        focused: bool,
+    ) -> Option<Bounds<Pixels>> {
+        cx.debug_bounds(pane_element(pane, &format!("tab-bar-{index}-{focused}")))
+    }
+
+    #[gpui::test]
+    fn only_the_selected_tab_has_a_bar_along_its_top_edge(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        let size_when_selected = tab_size(cx, pane, 0);
+        assert!(tab_bar(cx, pane, 0, true).is_some());
+
+        cx.simulate_keystrokes("cmd-t");
+
+        assert!(tab_bar(cx, pane, 0, true).is_none());
+        assert_eq!(tab_size(cx, pane, 0), size_when_selected);
+        let bar = tab_bar(cx, pane, 1, true).expect("the selected tab has a bar");
+        let tab = cx
+            .debug_bounds(pane_element(pane, "tab-1"))
+            .expect("tab is drawn");
+        assert_eq!(bar.origin, tab.origin);
+        assert_eq!(bar.size.height, px(2.));
+        assert_eq!(bar.right(), tab.right() - px(1.));
+    }
+
+    #[gpui::test]
+    fn the_bar_shows_which_pane_has_the_focus(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let [left, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+        assert!(tab_bar(cx, left, 0, false).is_some());
+        assert!(tab_bar(cx, right, 0, true).is_some());
+
+        cx.simulate_keystrokes("cmd-alt-left");
+
+        assert!(tab_bar(cx, left, 0, true).is_some());
+        assert!(tab_bar(cx, right, 0, false).is_some());
+    }
+
     #[test]
     fn a_session_id_has_at_least_two_digits() {
         assert_eq!(id_label(SessionId::new(3)), "03");
@@ -1856,8 +1959,48 @@ mod tests {
         for keys in ["cmd-d", "cmd-shift-d", "cmd-shift-d"] {
             cx.simulate_keystrokes(keys);
             let row = cx.debug_bounds("vertical-tab-0").expect("the tab is drawn");
-            assert_eq!(f32::from(row.size.height), LINE_HEIGHT + 8.0);
+            assert_eq!(f32::from(row.size.height), SIDEBAR_ROW_HEIGHT);
         }
+    }
+
+    #[gpui::test]
+    fn only_the_selected_sidebar_row_has_a_bar_on_its_left_edge(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-n");
+        assert!(cx.debug_bounds("vertical-tab-bar-0").is_none());
+        let bar = cx
+            .debug_bounds("vertical-tab-bar-1")
+            .expect("the selected row has a bar");
+        let row = cx.debug_bounds("vertical-tab-1").expect("the row is drawn");
+        assert_eq!(bar.origin, row.origin);
+        assert_eq!(bar.size, size(px(2.), row.size.height));
+
+        cx.simulate_keystrokes("cmd-1");
+
+        assert!(cx.debug_bounds("vertical-tab-bar-0").is_some());
+        assert!(cx.debug_bounds("vertical-tab-bar-1").is_none());
+    }
+
+    #[gpui::test]
+    fn the_bridge_hides_while_the_sidebar_rows_need_its_space(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-n cmd-n");
+        cx.simulate_resize(size(px(800.), px(236.)));
+        cx.run_until_parked();
+        let bridge = cx.debug_bounds("bridge").expect("the bridge fits");
+        let sidebar = cx.debug_bounds("sidebar-panel").expect("sidebar is drawn");
+        let last_row = cx.debug_bounds("vertical-tab-2").expect("the row is drawn");
+        assert_eq!(bridge.bottom(), sidebar.bottom());
+        assert!(bridge.top() >= last_row.bottom());
+
+        cx.simulate_keystrokes("cmd-n");
+        assert!(cx.debug_bounds("bridge").is_none());
+        cx.simulate_keystrokes("cmd-w");
+        assert!(cx.debug_bounds("bridge").is_some());
+
+        cx.simulate_resize(size(px(800.), px(235.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("bridge").is_none());
     }
 
     #[gpui::test]
@@ -2005,6 +2148,70 @@ mod tests {
         assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(bottom));
     }
 
+    fn drawn_ticks(view: &Entity<Trestle>, cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+        let (columns, rows) = view.read_with(cx, |this, _| this.grid);
+        let mut ticks = Vec::new();
+        for column in 0..=columns {
+            for row in 0..=rows {
+                for arm in ["Up", "Down", "Left", "Right"] {
+                    ticks.extend(cx.debug_bounds(format!("tick-{column}-{row}-{arm}").leak()));
+                }
+            }
+        }
+        ticks
+    }
+
+    #[gpui::test]
+    fn ticks_sit_where_panes_meet_and_leave_terminal_text_clear(cx: &mut TestAppContext) {
+        let cases = [
+            ("cmd-d cmd-shift-d", 3, 2, 2),
+            ("cmd-shift-d cmd-d", 3, 2, 2),
+            ("cmd-shift-d cmd-alt-up cmd-d", 3, 1, 2),
+            ("cmd-d cmd-shift-d cmd-alt-left cmd-shift-d", 4, 3, 3),
+        ];
+        for scale in [1.0, 2.0] {
+            for (keys, arms, starts_at_column, starts_at_row) in cases {
+                let (view, cx) = open_window(cx);
+                cx.update(|window, _| window.set_scale_factor(scale));
+                cx.simulate_keystrokes(keys);
+                let screens: Vec<_> = view
+                    .read_with(cx, |this, _| panes(this))
+                    .into_iter()
+                    .map(|pane| {
+                        cx.debug_bounds(pane_element(pane, "screen"))
+                            .expect("the pane is drawn")
+                    })
+                    .collect();
+                let meeting = point(
+                    screens[starts_at_column].left() - px(1.),
+                    screens[starts_at_row].top() - px(TAB_HEIGHT + 1.),
+                );
+
+                let ticks = drawn_ticks(&view, cx);
+
+                assert_eq!(ticks.len(), arms, "{keys} at scale {scale}");
+                for tick in ticks {
+                    let reach = Bounds::centered_at(meeting, size(px(16.), px(16.)));
+                    assert_eq!(
+                        tick.intersect(&reach),
+                        tick,
+                        "{tick:?} is not at {meeting:?}"
+                    );
+                    for screen in &screens {
+                        assert!(!tick.intersects(screen), "{tick:?} covers {screen:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn two_panes_have_no_tick(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        assert_eq!(drawn_ticks(&view, cx), []);
+    }
+
     #[gpui::test]
     fn split_panes_share_the_grid_and_follow_window_size(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
@@ -2098,6 +2305,59 @@ mod tests {
                 .all(|pair| pair[0].left() < pair[1].left())
         );
         assert!(cx.debug_bounds("title-tab-layout").is_none());
+    }
+
+    #[gpui::test]
+    fn each_button_holds_a_centred_drawing_and_keeps_its_click_area(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        for (button, side) in [
+            ("title-tab-list-toggle", 24.),
+            ("title-new-vertical-tab", 24.),
+            (pane_element(pane, "new-tab"), 20.),
+            (pane_element(pane, "close-tab-0"), 16.),
+        ] {
+            let area = cx.debug_bounds(button).expect("the button is drawn");
+            assert_eq!(area.size, size(px(side), px(side)), "{button}");
+            let drawing = cx
+                .debug_bounds(format!("{button}-drawing").leak())
+                .unwrap_or_else(|| panic!("{button} holds no drawing"));
+            let offset = drawing.center() - area.center();
+            assert!(
+                offset.x.abs() <= px(0.5) && offset.y.abs() <= px(0.5),
+                "{drawing:?} is not in the middle of {area:?}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn cpu_and_memory_show_while_the_title_bar_has_room_for_them(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        for (width, shown) in [(800., true), (408., true), (407., false), (408., true)] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            let stats = cx.debug_bounds("system-stats");
+            assert_eq!(stats.is_some(), shown, "{width} points wide");
+            if let Some(stats) = stats {
+                let button = cx
+                    .debug_bounds("title-new-vertical-tab")
+                    .expect("the button is drawn");
+                assert!(stats.left() > button.right());
+                assert!(stats.right() <= px(width));
+                assert!(stats.bottom() <= px(TOOLBAR_HEIGHT));
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn cpu_use_is_read_every_two_seconds(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        assert_eq!(view.read_with(cx, |this, _| this.stats.cpu()), 0.0);
+
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+
+        assert!(view.read_with(cx, |this, _| this.stats.cpu()) > 0.0);
     }
 
     #[gpui::test]
