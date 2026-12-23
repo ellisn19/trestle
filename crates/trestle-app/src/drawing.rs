@@ -2,11 +2,14 @@ use gpui::{
     Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, point, prelude::*, px, rgb,
 };
 
+use trestle_term::{Direction, Junction};
+
 use crate::look;
 
 const TOGGLE_SIZE: f32 = 14.0;
 const CLOSE_SIZE: f32 = 7.0;
 const THIN: f32 = 1.0;
+const TICK_ARM: f32 = 7.0;
 
 type Line = [(f32, f32); 2];
 
@@ -50,6 +53,30 @@ pub fn close_symbol() -> Div {
         )
         .size_full(),
     )
+}
+
+pub fn tick(junction: Junction, cell_width: f32, line_height: f32) -> Div {
+    let Junction { column, row, arms } = junction;
+    div()
+        .absolute()
+        .left(px(column as f32 * cell_width))
+        .top(px(row as f32 * line_height))
+        .children(arms.into_iter().map(|arm| {
+            let (left, top, width, height) = match arm {
+                Direction::Up => (0.0, -TICK_ARM, THIN, TICK_ARM),
+                Direction::Down => (0.0, 0.0, THIN, TICK_ARM),
+                Direction::Left => (-TICK_ARM, 0.0, TICK_ARM, THIN),
+                Direction::Right => (0.0, 0.0, TICK_ARM, THIN),
+            };
+            div()
+                .debug_selector(move || format!("tick-{column}-{row}-{arm:?}"))
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(width))
+                .h(px(height))
+                .bg(rgb(look::ACCENT))
+        }))
 }
 
 pub fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {

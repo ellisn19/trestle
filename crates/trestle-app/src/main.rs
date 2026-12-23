@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use drawing::{close_symbol, paint_shape, plus_symbol, toggle_symbol};
+use drawing::{close_symbol, paint_shape, plus_symbol, tick, toggle_symbol};
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
     KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
@@ -22,8 +22,8 @@ use look::{bar_colour, outline_colour, status_colour};
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
     Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
-    Status, close_sessions, colour_value, command_shell, default_name, grid_size, key_bytes, runs,
-    socket_path,
+    Status, close_sessions, colour_value, command_shell, default_name, grid_size, junctions,
+    key_bytes, runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -920,8 +920,18 @@ impl Render for Trestle {
                     }),
                 )
                 .child(tab_row)
-                .child(div().relative().children(rows).children(cursor_cell))
+                .child(
+                    div()
+                        .debug_selector(move || format!("pane-{session_id}-screen"))
+                        .relative()
+                        .children(rows)
+                        .children(cursor_cell),
+                )
         });
+        let pane_areas: Vec<_> = panes.iter().map(|(_, rect)| *rect).collect();
+        let ticks = junctions(&pane_areas)
+            .into_iter()
+            .map(|junction| tick(junction, cell_width, LINE_HEIGHT));
         let selected_tab = self.tabs.selected().map(|entry| entry.id());
         let sidebar = self
             .tabs
@@ -1098,7 +1108,14 @@ impl Render for Trestle {
                     .flex_1()
                     .min_h_0()
                     .when(self.tab_list_visible, |body| body.child(sidebar_panel))
-                    .child(div().relative().flex_1().h_full().children(pane_views)),
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .h_full()
+                            .children(pane_views)
+                            .children(ticks),
+                    ),
             )
     }
 }
@@ -2067,6 +2084,70 @@ mod tests {
         assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(top));
         click(cx, 400.0, 500.0);
         assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(bottom));
+    }
+
+    fn drawn_ticks(view: &Entity<Trestle>, cx: &mut VisualTestContext) -> Vec<Bounds<Pixels>> {
+        let (columns, rows) = view.read_with(cx, |this, _| this.grid);
+        let mut ticks = Vec::new();
+        for column in 0..=columns {
+            for row in 0..=rows {
+                for arm in ["Up", "Down", "Left", "Right"] {
+                    ticks.extend(cx.debug_bounds(format!("tick-{column}-{row}-{arm}").leak()));
+                }
+            }
+        }
+        ticks
+    }
+
+    #[gpui::test]
+    fn ticks_sit_where_panes_meet_and_leave_terminal_text_clear(cx: &mut TestAppContext) {
+        let cases = [
+            ("cmd-d cmd-shift-d", 3, 2, 2),
+            ("cmd-shift-d cmd-d", 3, 2, 2),
+            ("cmd-shift-d cmd-alt-up cmd-d", 3, 1, 2),
+            ("cmd-d cmd-shift-d cmd-alt-left cmd-shift-d", 4, 3, 3),
+        ];
+        for scale in [1.0, 2.0] {
+            for (keys, arms, starts_at_column, starts_at_row) in cases {
+                let (view, cx) = open_window(cx);
+                cx.update(|window, _| window.set_scale_factor(scale));
+                cx.simulate_keystrokes(keys);
+                let screens: Vec<_> = view
+                    .read_with(cx, |this, _| panes(this))
+                    .into_iter()
+                    .map(|pane| {
+                        cx.debug_bounds(pane_element(pane, "screen"))
+                            .expect("the pane is drawn")
+                    })
+                    .collect();
+                let meeting = point(
+                    screens[starts_at_column].left() - px(1.),
+                    screens[starts_at_row].top() - px(TAB_HEIGHT + 1.),
+                );
+
+                let ticks = drawn_ticks(&view, cx);
+
+                assert_eq!(ticks.len(), arms, "{keys} at scale {scale}");
+                for tick in ticks {
+                    let reach = Bounds::centered_at(meeting, size(px(16.), px(16.)));
+                    assert_eq!(
+                        tick.intersect(&reach),
+                        tick,
+                        "{tick:?} is not at {meeting:?}"
+                    );
+                    for screen in &screens {
+                        assert!(!tick.intersects(screen), "{tick:?} covers {screen:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn two_panes_have_no_tick(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        assert_eq!(drawn_ticks(&view, cx), []);
     }
 
     #[gpui::test]
