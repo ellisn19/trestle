@@ -16,9 +16,8 @@ use gpui::{
 use gpui_platform::application;
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneTree, Pending, Rect, Reply, Request, SOCKET_ENV_VAR,
-    Session, SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, TAB_ROWS,
-    close_sessions, colour_value, command_shell, default_name, grid_size, key_bytes, runs,
-    socket_path,
+    Session, SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, close_sessions,
+    colour_value, command_shell, default_name, grid_size, key_bytes, runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -28,7 +27,9 @@ const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
 const SIDEBAR_MARKERS_MAX_WIDTH: f32 = 96.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
-const TAB_WIDTH: f32 = 160.0;
+const TAB_MAX_WIDTH: f32 = 160.0;
+const TAB_HEIGHT: f32 = 28.0;
+const TAB_FONT_SIZE: f32 = 12.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -587,12 +588,14 @@ impl Trestle {
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
                     .flex_shrink_0()
-                    .gap_2()
-                    .w(px(TAB_WIDTH))
+                    .gap_1p5()
+                    .max_w(px(TAB_MAX_WIDTH))
                     .h_full()
-                    .px_2()
+                    .pl_2()
+                    .pr_1()
+                    .border_r_1()
+                    .border_color(rgb(0x2c2c2c))
                     .text_color(rgb(0xdddddd))
                     .when(session == selected, |tab| tab.bg(rgb(0x3a3a3a)))
                     .debug_selector(move || format!("pane-{pane_id}-tab-{index}"))
@@ -617,7 +620,7 @@ impl Trestle {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .size(px(18.))
+                                    .size(px(16.))
                                     .rounded_sm()
                                     .hover(|style| style.bg(rgb(0x5a5a5a)))
                                     .debug_selector(move || {
@@ -641,7 +644,7 @@ impl Trestle {
             .items_center()
             .justify_center()
             .flex_shrink_0()
-            .size(px(24.))
+            .size(px(20.))
             .rounded_sm()
             .text_color(rgb(0xdddddd))
             .hover(|style| style.bg(rgb(0x3a3a3a)))
@@ -661,7 +664,8 @@ impl Trestle {
             .items_center()
             .gap_1()
             .w_full()
-            .h(px(TAB_ROWS as f32 * LINE_HEIGHT))
+            .h(px(TAB_HEIGHT))
+            .text_size(px(TAB_FONT_SIZE))
             .bg(rgb(0x181818))
             .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
@@ -671,7 +675,6 @@ impl Trestle {
                     .flex()
                     .min_w_0()
                     .h_full()
-                    .gap_1()
                     .overflow_x_scroll()
                     .when_some(self.tab_rows.get(&pane_id), |strip, row| {
                         strip.track_scroll(&row.scroll)
@@ -1082,7 +1085,7 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
     use std::time::Instant;
-    use trestle_term::{Shell, frame_body_len};
+    use trestle_term::{Shell, TAB_ROWS, frame_body_len};
 
     fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
         Keystroke {
@@ -1156,6 +1159,14 @@ mod tests {
     }
 
     fn start_test_shell(config: SessionConfig) -> io::Result<Session> {
+        start_shell_named("sh", config)
+    }
+
+    fn start_long_named_shell(config: SessionConfig) -> io::Result<Session> {
+        start_shell_named("a-program-with-a-very-long-name", config)
+    }
+
+    fn start_shell_named(name: &str, config: SessionConfig) -> io::Result<Session> {
         let mut args: Vec<String> = [
             "-i",
             "HOME=/var/empty",
@@ -1174,7 +1185,7 @@ mod tests {
         );
         args.push("/bin/sh".to_owned());
         Session::spawn(SessionConfig {
-            name: "sh".to_owned(),
+            name: name.to_owned(),
             command: Some(Shell::new("/usr/bin/env".to_owned(), args)),
             working_directory: config.working_directory,
             env: HashMap::new(),
@@ -1182,16 +1193,23 @@ mod tests {
     }
 
     fn open_window(cx: &mut TestAppContext) -> (Entity<Trestle>, &mut VisualTestContext) {
-        open_window_with(cx, mpsc::channel().1)
+        open_window_with(cx, start_test_shell, mpsc::channel().1)
+    }
+
+    fn open_window_with_long_names(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Trestle>, &mut VisualTestContext) {
+        open_window_with(cx, start_long_named_shell, mpsc::channel().1)
     }
 
     fn open_window_with(
         cx: &mut TestAppContext,
+        start_session: fn(SessionConfig) -> io::Result<Session>,
         requests: Receiver<Pending>,
     ) -> (Entity<Trestle>, &mut VisualTestContext) {
         cx.update(bind_keys);
         let (view, cx) =
-            cx.add_window_view(|window, cx| Trestle::new(start_test_shell, requests, window, cx));
+            cx.add_window_view(|window, cx| Trestle::new(start_session, requests, window, cx));
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.run_until_parked();
         (view, cx)
@@ -1391,6 +1409,39 @@ mod tests {
         assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(1));
     }
 
+    fn tab_size(cx: &mut VisualTestContext, pane: SessionId, index: usize) -> (f32, f32) {
+        let tab = cx
+            .debug_bounds(pane_element(pane, &format!("tab-{index}")))
+            .expect("tab is drawn");
+        (f32::from(tab.size.width), f32::from(tab.size.height))
+    }
+
+    #[gpui::test]
+    fn a_tab_is_only_as_wide_as_its_name_needs(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        let (width, height) = tab_size(cx, pane, 0);
+
+        assert!(width < 80.0, "the tab is {width} points wide");
+        assert!(height <= 28.0, "the tab is {height} points high");
+    }
+
+    #[gpui::test]
+    fn a_tab_with_a_long_name_stops_growing_and_keeps_its_close_button(cx: &mut TestAppContext) {
+        let (view, cx) = open_window_with_long_names(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        assert_eq!(tab_size(cx, pane, 0).0, TAB_MAX_WIDTH);
+        let tab = cx
+            .debug_bounds(pane_element(pane, "tab-0"))
+            .expect("tab is drawn");
+        let close = cx
+            .debug_bounds(pane_element(pane, "close-tab-0"))
+            .expect("close button is drawn");
+        assert!(close.right() <= tab.right(), "{close:?} leaves {tab:?}");
+    }
+
     fn tab_in_view(cx: &mut VisualTestContext, pane: SessionId, index: usize) -> bool {
         let row = cx
             .debug_bounds(pane_element(pane, "tabs"))
@@ -1403,7 +1454,7 @@ mod tests {
 
     #[gpui::test]
     fn each_pane_scrolls_its_own_tabs_to_the_selected_one(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
+        let (view, cx) = open_window_with_long_names(cx);
         cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t cmd-d");
         let [_, right] = view.read_with(cx, |this, _| panes(this))[..] else {
             panic!("expected two panes");
@@ -1422,7 +1473,7 @@ mod tests {
 
     #[gpui::test]
     fn narrowing_the_window_keeps_the_selected_tab_in_view(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
+        let (view, cx) = open_window_with_long_names(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
         cx.simulate_keystrokes("cmd-t cmd-t");
         assert!(tab_in_view(cx, pane, 2));
@@ -1435,7 +1486,7 @@ mod tests {
 
     #[gpui::test]
     fn scrolling_a_tab_row_moves_only_that_row_until_a_tab_is_selected(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
+        let (view, cx) = open_window_with_long_names(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
         cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t ctrl-1");
         let row = cx
@@ -1457,7 +1508,7 @@ mod tests {
 
     #[gpui::test]
     fn selecting_the_selected_tab_again_scrolls_it_back_into_view(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
+        let (view, cx) = open_window_with_long_names(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
         cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t ctrl-1");
         let row = cx
@@ -1477,7 +1528,7 @@ mod tests {
 
     #[gpui::test]
     fn the_plus_button_stays_in_a_pane_that_is_full_of_tabs(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
+        let (view, cx) = open_window_with_long_names(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
         cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t");
 
@@ -2415,7 +2466,7 @@ mod tests {
         let dir = TestSocketDir::new();
         let socket = dir.socket();
         let (_control, requests) = ControlServer::start(&socket).expect("start the control server");
-        let (view, cx) = open_window_with(cx, requests);
+        let (view, cx) = open_window_with(cx, start_test_shell, requests);
         let first = view.read_with(cx, |this, _| panes(this));
         let client = thread::spawn(move || send_over_socket(&socket, &Request::List));
 
