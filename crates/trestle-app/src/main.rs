@@ -141,7 +141,8 @@ actions!(
     [
         NewTab,
         NewVerticalTab,
-        CloseSession,
+        CloseTab,
+        CloseVerticalTab,
         SplitVertical,
         SplitHorizontal,
         ToggleTabList,
@@ -509,7 +510,36 @@ impl Trestle {
                         }),
                     )
                     .child(div().min_w_0().truncate().child(entry.name().to_owned()))
-                    .child(div().flex_shrink_0().text_color(rgb(colour)).child(symbol))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .child(div().text_color(rgb(colour)).child(symbol))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(18.))
+                                    .rounded_sm()
+                                    .hover(|style| style.bg(rgb(0x5a5a5a)))
+                                    .debug_selector(move || {
+                                        format!("pane-{pane_id}-close-tab-{index}")
+                                    })
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(
+                                            move |this, _event: &MouseDownEvent, _window, cx| {
+                                                cx.stop_propagation();
+                                                this.close_session(session, cx);
+                                            },
+                                        ),
+                                    )
+                                    .child("×"),
+                            ),
+                    )
             });
         let new_tab = div()
             .flex()
@@ -744,9 +774,14 @@ impl Render for Trestle {
                 this.new_vertical_tab();
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &CloseSession, _window, cx| {
+            .on_action(cx.listener(|this, _: &CloseTab, _window, cx| {
                 if let Some(focused) = this.selected_tab().map(PaneTree::focused) {
                     this.close_session(focused, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseVerticalTab, _window, cx| {
+                if let Some(tab) = this.tabs.selected().map(|entry| entry.id()) {
+                    this.close_tab(tab, cx);
                 }
             }))
             .on_action(cx.listener(|this, action: &SelectSession, _window, cx| {
@@ -819,7 +854,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-t", NewTab, None),
         KeyBinding::new("cmd-n", NewVerticalTab, None),
-        KeyBinding::new("cmd-w", CloseSession, None),
+        KeyBinding::new("cmd-w", CloseTab, None),
+        KeyBinding::new("cmd-shift-w", CloseVerticalTab, None),
         KeyBinding::new("cmd-d", SplitVertical, None),
         KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
         KeyBinding::new(
@@ -1457,6 +1493,138 @@ mod tests {
         }));
     }
 
+    fn shell_pid(view: &Entity<Trestle>, cx: &mut VisualTestContext, session: SessionId) -> String {
+        wait_until(view, cx, |this| shows(this, session, "READY>"));
+        view.read_with(cx, |this, _| this.send_text(session, "echo PID=$$."));
+        let pid = |this: &Trestle| {
+            this.sessions
+                .get(session)?
+                .screen_lines()
+                .iter()
+                .find_map(|line| line.strip_prefix("PID=")?.split_once('.'))
+                .map(|(pid, _)| pid.to_owned())
+        };
+        wait_until(view, cx, |this| pid(this).is_some());
+        view.read_with(cx, |this, _| pid(this)).expect("shell pid")
+    }
+
+    fn is_running(pid: &str) -> bool {
+        Command::new("kill")
+            .args(["-0", pid])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run kill")
+            .success()
+    }
+
+    fn wait_for_exit(pid: &str) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_running(pid) {
+            assert!(Instant::now() < deadline, "process {pid} is still running");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[gpui::test]
+    fn the_close_button_on_an_unselected_tab_ends_only_that_session(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let first = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t");
+        let second = view.read_with(cx, |this, _| panes(this)[0]);
+        let first_pid = shell_pid(&view, cx, first);
+        let second_pid = shell_pid(&view, cx, second);
+
+        click_element(cx, pane_element(first, "close-tab-0"));
+
+        wait_for_exit(&first_pid);
+        assert!(is_running(&second_pid));
+        assert_eq!(
+            view.read_with(cx, |this, _| (pane_tabs(this), focused(this))),
+            (vec![vec![second]], Some(second))
+        );
+    }
+
+    #[gpui::test]
+    fn the_close_button_on_the_last_tab_of_a_pane_closes_the_pane(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let [left, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+
+        click_element(cx, pane_element(left, "close-tab-0"));
+
+        assert_eq!(view.read_with(cx, |this, _| pane_tabs(this)), [[right]]);
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(right));
+    }
+
+    #[gpui::test]
+    fn cmd_w_closes_the_tab_then_the_pane_then_the_vertical_tab(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-n cmd-d cmd-t");
+        let [left, right] = &view.read_with(cx, |this, _| pane_tabs(this))[..] else {
+            panic!("expected two panes");
+        };
+        assert_eq!(right.len(), 2);
+        let pid = shell_pid(&view, cx, right[1]);
+
+        cx.simulate_keystrokes("cmd-w");
+        wait_for_exit(&pid);
+        assert_eq!(
+            view.read_with(cx, |this, _| (pane_tabs(this), focused(this))),
+            (vec![left.clone(), vec![right[0]]], Some(right[0]))
+        );
+
+        cx.simulate_keystrokes("cmd-w");
+        assert_eq!(
+            view.read_with(cx, |this, _| pane_tabs(this)),
+            std::slice::from_ref(left)
+        );
+
+        cx.simulate_keystrokes("cmd-w");
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                this.tabs.entries().len(),
+                this.sessions.entries().len()
+            )),
+            (1, 1)
+        );
+    }
+
+    #[gpui::test]
+    fn cmd_shift_w_ends_every_process_in_the_vertical_tab(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let kept = view.read_with(cx, |this, _| panes(this));
+        cx.simulate_keystrokes("cmd-n cmd-t cmd-d cmd-t");
+        let closed = view.read_with(cx, |this, _| pane_tabs(this).concat());
+        assert_eq!(closed.len(), 4);
+        let pids: Vec<String> = closed
+            .into_iter()
+            .map(|session| shell_pid(&view, cx, session))
+            .collect();
+
+        cx.simulate_keystrokes("cmd-shift-w");
+
+        pids.iter().for_each(|pid| wait_for_exit(pid));
+        assert_eq!(view.read_with(cx, |this, _| panes(this)), kept);
+        assert_eq!(
+            view.read_with(cx, |this, _| this.sessions.entries().len()),
+            1
+        );
+    }
+
+    #[gpui::test]
+    fn quitting_ends_the_processes_in_unselected_tabs(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let hidden = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t");
+        let pid = shell_pid(&view, cx, hidden);
+
+        cx.cx.update(|cx| cx.shutdown());
+
+        wait_for_exit(&pid);
+    }
+
     #[gpui::test]
     fn the_app_menu_offers_quit(cx: &mut TestAppContext) {
         cx.update(set_up_menu);
@@ -1765,6 +1933,22 @@ mod tests {
             )),
             (vec![left], Some(left), 1)
         );
+    }
+
+    #[gpui::test]
+    fn close_removes_an_unselected_horizontal_tab_and_keeps_the_rest(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let hidden = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t");
+        let shown = view.read_with(cx, |this, _| panes(this)[0]);
+
+        assert_eq!(
+            handle(&view, cx, Request::Close { id: hidden }),
+            Reply::Done
+        );
+
+        assert_eq!(view.read_with(cx, |this, _| pane_tabs(this)), [[shown]]);
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(shown));
     }
 
     #[gpui::test]
