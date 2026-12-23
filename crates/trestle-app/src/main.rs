@@ -10,12 +10,12 @@ use std::time::Duration;
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
     KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta,
-    ScrollEvent, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, actions,
-    div, font, prelude::*, px, rgb, size,
+    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, actions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
-    ControlServer, Direction, Key, Pane, PaneTree, Pending, Reply, Request, SOCKET_ENV_VAR,
+    ControlServer, Direction, Key, Pane, PaneTree, Pending, Rect, Reply, Request, SOCKET_ENV_VAR,
     Session, SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, TAB_ROWS,
     close_sessions, colour_value, command_shell, default_name, grid_size, key_bytes, runs,
     socket_path,
@@ -168,6 +168,12 @@ struct FocusPane {
     direction: Direction,
 }
 
+#[derive(Default)]
+struct TabRow {
+    scroll: ScrollHandle,
+    revealed: Option<(SessionId, usize)>,
+}
+
 struct Trestle {
     start_session: fn(SessionConfig) -> io::Result<Session>,
     requests: Receiver<Pending>,
@@ -175,6 +181,7 @@ struct Trestle {
     tabs: SessionList<PaneTree>,
     closing: Vec<JoinHandle<()>>,
     pane_sizes: HashMap<SessionId, (usize, usize)>,
+    tab_rows: HashMap<SessionId, TabRow>,
     grid: (usize, usize),
     focus_handle: FocusHandle,
     scroll_remainder: f32,
@@ -239,6 +246,7 @@ impl Trestle {
             tabs,
             closing: Vec::new(),
             pane_sizes: HashMap::new(),
+            tab_rows: HashMap::new(),
             grid: (0, 0),
             focus_handle,
             scroll_remainder: 0.0,
@@ -282,6 +290,22 @@ impl Trestle {
     fn select_vertical_tab(&mut self, index: usize) {
         if self.tabs.select(index) {
             self.reset_view();
+        }
+    }
+
+    fn reveal_selected_tabs(&mut self, panes: &[(SessionId, Rect)]) {
+        let Some(tree) = self.tabs.selected().map(|entry| entry.value()) else {
+            return;
+        };
+        for (pane, (selected, area)) in tree.panes().into_iter().zip(panes) {
+            let row = self.tab_rows.entry(pane.id()).or_default();
+            let shown = Some((*selected, area.columns));
+            if row.revealed != shown {
+                row.revealed = shown;
+                if let Some(index) = pane.sessions().iter().position(|id| id == selected) {
+                    row.scroll.scroll_to_item(index);
+                }
+            }
         }
     }
 
@@ -451,6 +475,14 @@ impl Trestle {
         self.closing.retain(|cleanup| !cleanup.is_finished());
         self.closing
             .extend(closed.into_iter().filter_map(Session::begin_close));
+        let open_panes: Vec<SessionId> = self
+            .tabs
+            .entries()
+            .iter()
+            .flat_map(|entry| entry.value().panes())
+            .map(Pane::id)
+            .collect();
+        self.tab_rows.retain(|pane, _| open_panes.contains(pane));
         if self.tabs.entries().is_empty() {
             cx.quit();
         }
@@ -588,14 +620,19 @@ impl Trestle {
             .w_full()
             .h(px(TAB_ROWS as f32 * LINE_HEIGHT))
             .bg(rgb(0x181818))
+            .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
+                    .id(("pane-tabs", pane_id.get()))
                     .debug_selector(move || format!("pane-{pane_id}-tabs"))
                     .flex()
                     .min_w_0()
                     .h_full()
                     .gap_1()
-                    .overflow_hidden()
+                    .overflow_x_scroll()
+                    .when_some(self.tab_rows.get(&pane_id), |strip, row| {
+                        strip.track_scroll(&row.scroll)
+                    })
                     .children(tabs),
             )
             .child(new_tab)
@@ -638,6 +675,7 @@ impl Render for Trestle {
             }
         }
         let focused_pane = self.selected_tab().map(PaneTree::focused);
+        self.reveal_selected_tabs(&panes);
         let tab_rows = self
             .selected_tab()
             .map(PaneTree::panes)
@@ -1298,6 +1336,83 @@ mod tests {
         );
         cx.simulate_keystrokes("cmd-2");
         assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(1));
+    }
+
+    fn tab_in_view(cx: &mut VisualTestContext, pane: SessionId, index: usize) -> bool {
+        let row = cx
+            .debug_bounds(pane_element(pane, "tabs"))
+            .expect("tab row is on screen");
+        let tab = cx
+            .debug_bounds(pane_element(pane, &format!("tab-{index}")))
+            .expect("tab is drawn");
+        tab.left() >= row.left() && tab.right() <= row.right()
+    }
+
+    #[gpui::test]
+    fn each_pane_scrolls_its_own_tabs_to_the_selected_one(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t cmd-d");
+        let [_, right] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected two panes");
+        };
+        let left = view.read_with(cx, |this, _| pane_tabs(this)[0][0]);
+        assert!(tab_in_view(cx, left, 5));
+
+        cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t");
+        assert!(tab_in_view(cx, right, 5));
+        cx.simulate_keystrokes("ctrl-1");
+        assert!(tab_in_view(cx, right, 0));
+        assert!(!tab_in_view(cx, right, 5));
+        assert!(tab_in_view(cx, left, 5));
+        assert!(!tab_in_view(cx, left, 0));
+    }
+
+    #[gpui::test]
+    fn narrowing_the_window_keeps_the_selected_tab_in_view(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t cmd-t");
+        assert!(tab_in_view(cx, pane, 2));
+
+        cx.simulate_resize(size(px(500.), px(600.)));
+        cx.run_until_parked();
+
+        assert!(tab_in_view(cx, pane, 2));
+    }
+
+    #[gpui::test]
+    fn scrolling_a_tab_row_moves_only_that_row_until_a_tab_is_selected(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t ctrl-1");
+        let row = cx
+            .debug_bounds(pane_element(pane, "tabs"))
+            .expect("tab row is on screen");
+
+        cx.simulate_event(ScrollEvent {
+            position: row.center(),
+            delta: ScrollDelta::Lines(point(0.0, -500.5)),
+            ..Default::default()
+        });
+        assert!(tab_in_view(cx, pane, 5));
+        assert_eq!(view.read_with(cx, |this, _| this.scroll_remainder), 0.0);
+
+        click_element(cx, pane_element(pane, "close-tab-4"));
+        assert!(tab_in_view(cx, pane, 4));
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(pane));
+    }
+
+    #[gpui::test]
+    fn the_plus_button_stays_in_a_pane_that_is_full_of_tabs(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        cx.simulate_keystrokes("cmd-t cmd-t cmd-t cmd-t cmd-t");
+
+        let plus = cx
+            .debug_bounds(pane_element(pane, "new-tab"))
+            .expect("plus button is drawn");
+
+        assert!(plus.right() <= px(800.), "{plus:?} is outside the window");
     }
 
     #[gpui::test]
