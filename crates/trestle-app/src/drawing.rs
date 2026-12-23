@@ -5,6 +5,7 @@ use gpui::{
 use trestle_term::{Direction, Junction};
 
 use crate::look;
+use crate::system_stats::{HISTORY_LENGTH, History, SystemStats};
 
 const TOGGLE_SIZE: f32 = 14.0;
 const CLOSE_SIZE: f32 = 7.0;
@@ -12,6 +13,9 @@ const THIN: f32 = 1.0;
 const THICK: f32 = 2.0;
 const TICK_ARM: f32 = 7.0;
 pub const BRIDGE_HEIGHT: f32 = 130.0;
+pub const STATS_WIDTH: f32 = 252.0;
+const GRAPH_HEIGHT: f32 = 10.0;
+const GAUGE_MARKS: usize = 16;
 
 type Line = [(f32, f32); 2];
 
@@ -129,10 +133,8 @@ fn paint_bridge(bounds: Bounds<Pixels>, window: &mut Window) {
         let height = if mark % 6 == 0 { 7.0 } else { 3.0 };
         (left.round(), GROUND + 4.0, THIN, height)
     }));
-    for (left, top, width, height) in blocks {
-        let origin = bounds.origin + point(px(left), px(top));
-        let block = Bounds::new(origin, size(px(width), px(height)));
-        window.paint_quad(fill(block, rgb(look::LINE)));
+    for block in blocks {
+        paint_block(block, look::LINE, bounds, window);
     }
 
     let mut legs = Vec::new();
@@ -146,6 +148,88 @@ fn paint_bridge(bounds: Bounds<Pixels>, window: &mut Window) {
     }
     paint_lines(&legs, THICK, look::LINE, bounds, window);
     paint_lines(&braces, THIN, look::LINE, bounds, window);
+}
+
+pub fn stats_view(stats: &SystemStats) -> Div {
+    let history = stats.cpu_history();
+    let memory = stats.memory();
+    div()
+        .debug_selector(|| "system-stats".into())
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_end()
+        .gap_2()
+        .w(px(STATS_WIDTH))
+        .text_size(px(10.))
+        .text_color(rgb(look::LABEL))
+        .child("CPU")
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_history(&history, bounds, window),
+            )
+            .w(px(HISTORY_LENGTH as f32 * 4.0 - 2.0))
+            .h(px(GRAPH_HEIGHT)),
+        )
+        .child(percentage(stats.cpu()))
+        .child(div().pl_1().child("MEM"))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| paint_gauge(memory, bounds, window),
+            )
+            .w(px(GAUGE_MARKS as f32 * 3.0 - 2.0))
+            .h(px(GRAPH_HEIGHT)),
+        )
+        .child(percentage(memory))
+}
+
+fn percentage(value: f32) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .justify_end()
+        .w(px(25.))
+        .child(format!("{value:.0}%"))
+}
+
+fn paint_history(history: &History, bounds: Bounds<Pixels>, window: &mut Window) {
+    for (index, reading) in history.iter().enumerate() {
+        let height = reading.sqrt().round().clamp(THIN, GRAPH_HEIGHT);
+        let colour = if index + 1 == HISTORY_LENGTH {
+            look::LABEL
+        } else {
+            look::LINE
+        };
+        let bar = (index as f32 * 4.0, GRAPH_HEIGHT - height, THICK, height);
+        paint_block(bar, colour, bounds, window);
+    }
+}
+
+fn paint_gauge(value: f32, bounds: Bounds<Pixels>, window: &mut Window) {
+    let used = (value / 100.0 * GAUGE_MARKS as f32).round() as usize;
+    for index in 0..GAUGE_MARKS {
+        let height = if index % 5 == 0 { 9.0 } else { 6.0 };
+        let colour = if index < used {
+            look::LABEL
+        } else {
+            look::HOVER
+        };
+        let mark = (index as f32 * 3.0, GRAPH_HEIGHT - height, THIN, height);
+        paint_block(mark, colour, bounds, window);
+    }
+}
+
+fn paint_block(
+    (left, top, width, height): (f32, f32, f32, f32),
+    colour: u32,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
+    let origin = bounds.origin + point(px(left), px(top));
+    let block = Bounds::new(origin, size(px(width), px(height)));
+    window.paint_quad(fill(block, rgb(colour)));
 }
 
 pub fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {

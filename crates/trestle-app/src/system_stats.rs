@@ -1,8 +1,8 @@
 use sysinfo::System;
 
-const HISTORY_LENGTH: usize = 16;
+pub const HISTORY_LENGTH: usize = 16;
 
-type History = [f32; HISTORY_LENGTH];
+pub type History = [f32; HISTORY_LENGTH];
 
 pub struct SystemStats {
     system: System,
@@ -35,6 +35,10 @@ impl SystemStats {
 
     pub fn cpu(&self) -> f32 {
         self.cpu_history[HISTORY_LENGTH - 1]
+    }
+
+    pub fn cpu_history(&self) -> History {
+        self.cpu_history
     }
 
     pub fn memory(&self) -> f32 {

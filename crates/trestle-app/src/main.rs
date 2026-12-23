@@ -10,7 +10,10 @@ use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use drawing::{BRIDGE_HEIGHT, bridge, close_symbol, paint_shape, plus_symbol, tick, toggle_symbol};
+use drawing::{
+    BRIDGE_HEIGHT, STATS_WIDTH, bridge, close_symbol, paint_shape, plus_symbol, stats_view, tick,
+    toggle_symbol,
+};
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
     KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
@@ -45,6 +48,9 @@ const BAR_THICKNESS: f32 = 2.0;
 const DIAL_SIZE: f32 = 10.0;
 const DIAL_STROKE: f32 = 1.5;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
+const TITLE_BUTTONS_WIDTH: f32 = 52.0;
+const TITLE_BAR_PADDING: f32 = 8.0;
+const STATS_GAP: f32 = 16.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -1037,12 +1043,16 @@ impl Render for Trestle {
                 plus_symbol(11.0),
                 NewVerticalTab,
             ));
+        let title_bar_needs =
+            TRAFFIC_LIGHT_INSET + TITLE_BUTTONS_WIDTH + STATS_GAP + STATS_WIDTH + TITLE_BAR_PADDING;
+        let stats_fit = f32::from(viewport.width) >= title_bar_needs;
         let toolbar = div()
             .flex()
             .items_center()
             .h(px(TOOLBAR_HEIGHT))
+            .justify_between()
             .pl(px(TRAFFIC_LIGHT_INSET))
-            .pr_2()
+            .pr(px(TITLE_BAR_PADDING))
             .bg(rgb(look::CHROME))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
@@ -1051,18 +1061,7 @@ impl Render for Trestle {
                 }
             })
             .child(title_bar_buttons)
-            .child(
-                div()
-                    .debug_selector(|| "system-stats".into())
-                    .ml_auto()
-                    .text_size(px(10.))
-                    .text_color(rgb(look::LABEL))
-                    .child(format!(
-                        "CPU {:.0}% MEM {:.0}%",
-                        self.stats.cpu(),
-                        self.stats.memory()
-                    )),
-            );
+            .when(stats_fit, |bar| bar.child(stats_view(&self.stats)));
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
@@ -2332,11 +2331,22 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_title_bar_shows_cpu_and_memory(cx: &mut TestAppContext) {
+    fn cpu_and_memory_show_while_the_title_bar_has_room_for_them(cx: &mut TestAppContext) {
         let (_view, cx) = open_window(cx);
-        let stats = cx.debug_bounds("system-stats").expect("stats are drawn");
-        assert!(stats.bottom() <= px(TOOLBAR_HEIGHT));
-        assert!(stats.right() <= px(800.));
+        for (width, shown) in [(800., true), (408., true), (407., false), (408., true)] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            let stats = cx.debug_bounds("system-stats");
+            assert_eq!(stats.is_some(), shown, "{width} points wide");
+            if let Some(stats) = stats {
+                let button = cx
+                    .debug_bounds("title-new-vertical-tab")
+                    .expect("the button is drawn");
+                assert!(stats.left() > button.right());
+                assert!(stats.right() <= px(width));
+                assert!(stats.bottom() <= px(TOOLBAR_HEIGHT));
+            }
+        }
     }
 
     #[gpui::test]
