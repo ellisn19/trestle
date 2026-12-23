@@ -1590,6 +1590,24 @@ mod tests {
         }));
     }
 
+    #[gpui::test]
+    fn a_wide_character_in_a_squeezed_pane_leaves_its_session_working(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let right = view.read_with(cx, |this, _| panes(this)[1]);
+        wait_until(&view, cx, |this| shows(this, right, "READY>"));
+        cx.simulate_resize(size(px(170.), px(600.)));
+        cx.run_until_parked();
+
+        type_line(cx, "printf '\\344\\270\\226\\n'");
+        wait_until(&view, cx, |this| shows(this, right, "世"));
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.run_until_parked();
+
+        type_line(cx, "echo W$((40+2))");
+        wait_until(&view, cx, |this| shows(this, right, "W42"));
+    }
+
     fn vertical_tab_in_view(cx: &mut VisualTestContext, index: usize) -> bool {
         let sidebar = cx
             .debug_bounds("sidebar-panel")

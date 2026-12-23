@@ -2,6 +2,7 @@ use crate::SessionId;
 use crate::session_list::selected_after_removal;
 
 pub const TAB_ROWS: usize = 2;
+const MIN_TERMINAL_COLUMNS: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split {
@@ -61,7 +62,7 @@ impl Rect {
         Self {
             column: self.column,
             row: self.row + TAB_ROWS,
-            columns: self.columns.max(1),
+            columns: self.columns.max(MIN_TERMINAL_COLUMNS),
             rows: self.rows.saturating_sub(TAB_ROWS).max(1),
         }
     }
@@ -613,8 +614,8 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_squeezed_to_nothing_still_has_a_terminal_of_one_cell() {
-        assert_eq!(rect(3, 1, 0, 0).below_tabs(), rect(3, 3, 1, 1));
+    fn a_pane_squeezed_to_nothing_still_has_room_for_one_wide_character() {
+        assert_eq!(rect(3, 1, 0, 0).below_tabs(), rect(3, 3, 2, 1));
         assert_eq!(rect(0, 0, 80, 2).below_tabs(), rect(0, 2, 80, 1));
     }
 
