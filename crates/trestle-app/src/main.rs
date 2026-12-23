@@ -9,9 +9,10 @@ use std::time::Duration;
 
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
-    KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta,
-    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions, actions, div, font, prelude::*, px, rgb, size,
+    KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
+    Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb,
+    size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -33,6 +34,8 @@ const TOOLBAR_HEIGHT: f32 = 28.0;
 const TAB_MAX_WIDTH: f32 = 160.0;
 const TAB_HEIGHT: f32 = 28.0;
 const TAB_FONT_SIZE: f32 = 12.0;
+const DIAL_SIZE: f32 = 10.0;
+const DIAL_STROKE: f32 = 1.5;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 
@@ -102,7 +105,7 @@ fn pane_cell(cell: PaneCell) -> Div {
 }
 
 fn status_cell(status: Status, width: usize, height: usize) -> Div {
-    let colour = rgb(status_marker(status).1);
+    let colour = rgb(status_colour(status));
     div()
         .flex()
         .flex_shrink_0()
@@ -144,11 +147,71 @@ fn title_bar_button(
         .child(symbol)
 }
 
-fn status_marker(status: Status) -> (&'static str, u32) {
+fn status_colour(status: Status) -> u32 {
     match status {
-        Status::Running => ("●", 0x4caf50),
-        Status::WaitingForInput => ("◆", 0xffb300),
-        Status::Finished => ("○", 0x9e9e9e),
+        Status::Running => 0x4caf50,
+        Status::WaitingForInput => 0xffb300,
+        Status::Finished => 0x9e9e9e,
+    }
+}
+
+fn id_label(session: SessionId) -> String {
+    format!("{:02}", session.get())
+}
+
+fn status_dial(status: Status) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| paint_status_dial(status, bounds, window),
+    )
+    .size(px(DIAL_SIZE))
+}
+
+fn paint_status_dial(status: Status, bounds: Bounds<Pixels>, window: &mut Window) {
+    let colour = rgb(status_colour(status));
+    let centre = bounds.center();
+    let radius = bounds.size.width / 2.0 - px(DIAL_STROKE);
+    let radii = point(radius, radius);
+    let mut ring = PathBuilder::stroke(px(DIAL_STROKE));
+    ring.move_to(point(centre.x + radius, centre.y));
+    for x in [centre.x - radius, centre.x + radius] {
+        ring.arc_to(radii, px(0.), false, true, point(x, centre.y));
+    }
+    paint_shape(ring, colour, window);
+    match status {
+        Status::Running => {
+            let mut quarter = PathBuilder::fill();
+            quarter.move_to(centre);
+            quarter.line_to(point(centre.x, centre.y - radius));
+            quarter.arc_to(
+                radii,
+                px(0.),
+                false,
+                true,
+                point(centre.x + radius, centre.y),
+            );
+            quarter.close();
+            paint_shape(quarter, colour, window);
+        }
+        Status::WaitingForInput => {
+            for left in [centre.x - px(1.5), centre.x + px(0.5)] {
+                let bar = Bounds::new(point(left, centre.y - px(1.25)), size(px(1.), px(2.5)));
+                window.paint_quad(fill(bar, colour));
+            }
+        }
+        Status::Finished => {
+            let mut tick = PathBuilder::stroke(px(1.));
+            tick.move_to(point(centre.x - px(1.3), centre.y + px(0.1)));
+            tick.line_to(point(centre.x - px(0.3), centre.y + px(1.)));
+            tick.line_to(point(centre.x + px(1.4), centre.y - px(1.)));
+            paint_shape(tick, colour, window);
+        }
+    }
+}
+
+fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {
+    if let Ok(path) = shape.build() {
+        window.paint_path(path, colour);
     }
 }
 
@@ -636,16 +699,15 @@ impl Trestle {
             .enumerate()
             .map(|(index, entry)| {
                 let session = entry.id();
-                let (symbol, colour) = status_marker(entry.value().status());
                 div()
                     .flex()
                     .items_center()
                     .flex_shrink_0()
-                    .gap_1p5()
+                    .gap_1()
                     .max_w(px(TAB_MAX_WIDTH))
                     .h_full()
-                    .pl_2()
-                    .pr_1()
+                    .pl_1p5()
+                    .pr_0p5()
                     .border_r_1()
                     .border_color(rgb(0x2c2c2c))
                     .text_color(rgb(0xdddddd))
@@ -659,14 +721,34 @@ impl Trestle {
                             cx.notify();
                         }),
                     )
-                    .child(div().min_w_0().truncate().child(entry.name().to_owned()))
+                    .child(
+                        div()
+                            .debug_selector(move || format!("pane-{pane_id}-tab-id-{index}"))
+                            .flex_shrink_0()
+                            .text_size(px(10.))
+                            .text_color(rgb(0x9e9e9e))
+                            .child(id_label(session)),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(move || format!("pane-{pane_id}-tab-name-{index}"))
+                            .min_w_0()
+                            .truncate()
+                            .child(entry.name().to_owned()),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .flex_shrink_0()
-                            .gap_1()
-                            .child(div().text_color(rgb(colour)).child(symbol))
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .debug_selector(move || {
+                                        format!("pane-{pane_id}-tab-status-{index}")
+                                    })
+                                    .child(status_dial(entry.value().status())),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -1125,9 +1207,7 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{
-        Entity, Modifiers, OwnedMenuItem, Pixels, TestAppContext, VisualTestContext, point,
-    };
+    use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext};
     use std::cell::Cell;
     use std::fs;
     use std::io::{Read, Write};
@@ -1481,6 +1561,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_tab_named_after_the_default_shell_is_under_80_points_wide(cx: &mut TestAppContext) {
+        let start = |config| start_shell_named("zsh", config);
+        let (view, cx) = open_window_with(cx, start, mpsc::channel().1);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        let (width, _) = tab_size(cx, pane, 0);
+
+        assert!(width < 80.0, "the tab is {width} points wide");
+    }
+
+    #[gpui::test]
     fn a_tab_with_a_long_name_stops_growing_and_keeps_its_close_button(cx: &mut TestAppContext) {
         let (view, cx) = open_window_with_long_names(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
@@ -1493,6 +1584,56 @@ mod tests {
             .debug_bounds(pane_element(pane, "close-tab-0"))
             .expect("close button is drawn");
         assert!(close.right() <= tab.right(), "{close:?} leaves {tab:?}");
+    }
+
+    fn tab_parts(cx: &mut VisualTestContext, pane: SessionId) -> [Bounds<Pixels>; 5] {
+        [
+            "tab-0",
+            "tab-id-0",
+            "tab-name-0",
+            "tab-status-0",
+            "close-tab-0",
+        ]
+        .map(|part| {
+            cx.debug_bounds(pane_element(pane, part))
+                .unwrap_or_else(|| panic!("{part} is not drawn"))
+        })
+    }
+
+    #[gpui::test]
+    fn a_tab_shows_its_session_id_before_its_name(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        let [_, id, name, status, close] = tab_parts(cx, pane);
+
+        assert!(id.right() <= name.left(), "{id:?} is not before {name:?}");
+        assert!(name.right() <= status.left());
+        assert!(status.right() <= close.left());
+    }
+
+    #[gpui::test]
+    fn a_long_name_leaves_room_for_the_id_the_status_and_the_close_button(cx: &mut TestAppContext) {
+        let (short_view, short) = open_window(cx);
+        let pane = short_view.read_with(short, |this, _| panes(this)[0]);
+        let full_sizes = tab_parts(short, pane).map(|part| part.size);
+        let (view, cx) = open_window_with_long_names(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+
+        let [tab, id, name, status, close] = tab_parts(cx, pane);
+
+        assert_eq!(
+            [id.size, status.size, close.size],
+            [full_sizes[1], full_sizes[3], full_sizes[4]]
+        );
+        assert!(id.left() >= tab.left() && close.right() <= tab.right());
+        assert!(name.right() <= status.left());
+    }
+
+    #[test]
+    fn a_session_id_has_at_least_two_digits() {
+        assert_eq!(id_label(SessionId::new(3)), "03");
+        assert_eq!(id_label(SessionId::new(120)), "120");
     }
 
     fn tab_in_view(cx: &mut VisualTestContext, pane: SessionId, index: usize) -> bool {
