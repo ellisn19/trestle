@@ -27,5 +27,6 @@ GPUI 0.3.0 can hand title bar dragging to the app, which then calls `Window::sta
 
 - `trestle-app` has a small amount of `unsafe` code.
 - While the pointer is over the buttons, macOS treats the window as one that cannot be moved.
+- macOS takes a moment to apply the change. In scripted tests, a drag that began within about 5 ms of the pointer reaching a button could still move the window. One that began after 30 ms never did.
 - GPUI's test window gives no access to a macOS window, so this is checked by hand (see the title bar check in docs/testing.md).
 - When GPUI is updated, check that the pinned versions still match the ones it uses.
