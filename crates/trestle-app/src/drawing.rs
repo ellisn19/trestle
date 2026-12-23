@@ -1,7 +1,7 @@
 use gpui::{
-    Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, point, prelude::*, px, rgb,
+    Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, fill, point, prelude::*, px, rgb,
+    size,
 };
-
 use trestle_term::{Direction, Junction};
 
 use crate::look;
@@ -9,7 +9,9 @@ use crate::look;
 const TOGGLE_SIZE: f32 = 14.0;
 const CLOSE_SIZE: f32 = 7.0;
 const THIN: f32 = 1.0;
+const THICK: f32 = 2.0;
 const TICK_ARM: f32 = 7.0;
+pub const BRIDGE_HEIGHT: f32 = 130.0;
 
 type Line = [(f32, f32); 2];
 
@@ -77,6 +79,73 @@ pub fn tick(junction: Junction, cell_width: f32, line_height: f32) -> Div {
                 .h(px(height))
                 .bg(rgb(look::ACCENT))
         }))
+}
+
+pub fn bridge() -> Div {
+    div()
+        .debug_selector(|| "bridge".into())
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .h(px(BRIDGE_HEIGHT))
+        .px_3()
+        .pt_3()
+        .child(
+            canvas(
+                |_, _, _| {},
+                |bounds, _, window, _| paint_bridge(bounds, window),
+            )
+            .w_full()
+            .h(px(68.)),
+        )
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .pt_4()
+                .text_size(px(10.))
+                .text_color(rgb(look::LABEL))
+                .child("TRESTLE")
+                .child(concat!("V", env!("CARGO_PKG_VERSION"))),
+        )
+}
+
+fn paint_bridge(bounds: Bounds<Pixels>, window: &mut Window) {
+    const DECK: f32 = 5.0;
+    const GROUND: f32 = 56.0;
+    let width = f32::from(bounds.size.width);
+
+    let mut blocks = vec![
+        (0.0, 0.0, width, THICK),
+        (0.0, DECK, width, THIN),
+        (-4.0, GROUND, width + 8.0, THICK),
+    ];
+    blocks.extend((0..18).map(|tie| {
+        let left = 3.0 + tie as f32 * (width - 7.0) / 17.0;
+        (left.round(), 0.0, THIN, DECK)
+    }));
+    blocks.extend((0..37).map(|mark| {
+        let left = mark as f32 * (width - THIN) / 36.0;
+        let height = if mark % 6 == 0 { 7.0 } else { 3.0 };
+        (left.round(), GROUND + 4.0, THIN, height)
+    }));
+    for (left, top, width, height) in blocks {
+        let origin = bounds.origin + point(px(left), px(top));
+        let block = Bounds::new(origin, size(px(width), px(height)));
+        window.paint_quad(fill(block, rgb(look::LINE)));
+    }
+
+    let mut legs = Vec::new();
+    let mut braces = Vec::new();
+    for trestle in 0..4 {
+        let centre = 14.0 + trestle as f32 * (width - 28.0) / 3.0;
+        let (top_left, top_right) = ((centre - 6.0, DECK), (centre + 6.0, DECK));
+        let (foot_left, foot_right) = ((centre - 11.0, GROUND), (centre + 11.0, GROUND));
+        legs.extend([[top_left, foot_left], [top_right, foot_right]]);
+        braces.extend([[top_left, foot_right], [top_right, foot_left]]);
+    }
+    paint_lines(&legs, THICK, look::LINE, bounds, window);
+    paint_lines(&braces, THIN, look::LINE, bounds, window);
 }
 
 pub fn paint_shape(shape: PathBuilder, colour: Rgba, window: &mut Window) {

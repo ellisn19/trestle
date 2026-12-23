@@ -5,6 +5,7 @@ mod pane_map;
 mod session;
 mod session_list;
 mod session_name;
+mod sidebar_space;
 mod status;
 
 pub use control::{
@@ -17,4 +18,5 @@ pub use pane_map::{PaneCell, PaneMap};
 pub use session::SessionId;
 pub use session_list::{Entry, SessionList};
 pub use session_name::default_name;
+pub use sidebar_space::rows_leave_room;
 pub use status::{Observation, Status, StatusTracker};

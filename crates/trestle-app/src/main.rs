@@ -9,7 +9,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use drawing::{close_symbol, paint_shape, plus_symbol, tick, toggle_symbol};
+use drawing::{BRIDGE_HEIGHT, bridge, close_symbol, paint_shape, plus_symbol, tick, toggle_symbol};
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
     KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
@@ -23,7 +23,7 @@ use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
     Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
     Status, close_sessions, colour_value, command_shell, default_name, grid_size, junctions,
-    key_bytes, runs, socket_path,
+    key_bytes, rows_leave_room, runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -31,6 +31,7 @@ const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
+const SIDEBAR_ROW_HEIGHT: f32 = LINE_HEIGHT + 8.0;
 const PANE_MAP_SIZE: (usize, usize) = (28, 18);
 const SMALLEST_PANE_CELL: (usize, usize) = (6, 8);
 const SINGLE_CELL_WIDTH: usize = 12;
@@ -971,8 +972,16 @@ impl Render for Trestle {
                     .child(div().min_w_0().truncate().child(entry.name().to_owned()))
                     .child(pane_map(entry.value(), &self.sessions))
             });
+        let bridge_fits = rows_leave_room(
+            self.tabs.entries().len(),
+            SIDEBAR_ROW_HEIGHT,
+            f32::from(viewport.height) - TOOLBAR_HEIGHT,
+            BRIDGE_HEIGHT,
+        );
         let sidebar_panel = div()
             .debug_selector(|| "sidebar-panel".into())
+            .flex()
+            .flex_col()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .bg(rgb(look::CHROME))
@@ -982,11 +991,13 @@ impl Render for Trestle {
                     .id("vertical-tabs")
                     .flex()
                     .flex_col()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
                     .children(sidebar),
-            );
+            )
+            .when(bridge_fits, |panel| panel.child(bridge()));
         let title_bar_buttons = div()
             .id("title-bar-buttons")
             .flex()
@@ -1919,7 +1930,7 @@ mod tests {
         for keys in ["cmd-d", "cmd-shift-d", "cmd-shift-d"] {
             cx.simulate_keystrokes(keys);
             let row = cx.debug_bounds("vertical-tab-0").expect("the tab is drawn");
-            assert_eq!(f32::from(row.size.height), LINE_HEIGHT + 8.0);
+            assert_eq!(f32::from(row.size.height), SIDEBAR_ROW_HEIGHT);
         }
     }
 
@@ -1939,6 +1950,28 @@ mod tests {
 
         assert!(cx.debug_bounds("vertical-tab-bar-0").is_some());
         assert!(cx.debug_bounds("vertical-tab-bar-1").is_none());
+    }
+
+    #[gpui::test]
+    fn the_bridge_hides_while_the_sidebar_rows_need_its_space(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-n cmd-n");
+        cx.simulate_resize(size(px(800.), px(236.)));
+        cx.run_until_parked();
+        let bridge = cx.debug_bounds("bridge").expect("the bridge fits");
+        let sidebar = cx.debug_bounds("sidebar-panel").expect("sidebar is drawn");
+        let last_row = cx.debug_bounds("vertical-tab-2").expect("the row is drawn");
+        assert_eq!(bridge.bottom(), sidebar.bottom());
+        assert!(bridge.top() >= last_row.bottom());
+
+        cx.simulate_keystrokes("cmd-n");
+        assert!(cx.debug_bounds("bridge").is_none());
+        cx.simulate_keystrokes("cmd-w");
+        assert!(cx.debug_bounds("bridge").is_some());
+
+        cx.simulate_resize(size(px(800.), px(235.)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("bridge").is_none());
     }
 
     #[gpui::test]
