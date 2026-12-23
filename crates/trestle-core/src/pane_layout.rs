@@ -1,4 +1,5 @@
 use crate::SessionId;
+use crate::session_list::selected_after_removal;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Split {
@@ -54,8 +55,55 @@ pub struct Rect {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct Pane {
+    id: SessionId,
+    sessions: Vec<SessionId>,
+    selected: usize,
+}
+
+impl Pane {
+    fn new(session: SessionId) -> Self {
+        Self {
+            id: session,
+            sessions: vec![session],
+            selected: 0,
+        }
+    }
+
+    pub fn id(&self) -> SessionId {
+        self.id
+    }
+
+    pub fn sessions(&self) -> &[SessionId] {
+        &self.sessions
+    }
+
+    pub fn selected(&self) -> SessionId {
+        self.sessions[self.selected]
+    }
+
+    fn open(&mut self, session: SessionId) {
+        self.selected = self.sessions.len();
+        self.sessions.push(session);
+    }
+
+    fn select(&mut self, session: SessionId) {
+        if let Some(index) = self.sessions.iter().position(|id| *id == session) {
+            self.selected = index;
+        }
+    }
+
+    fn close(&mut self, session: SessionId) {
+        if let Some(index) = self.sessions.iter().position(|id| *id == session) {
+            self.sessions.remove(index);
+            self.selected = selected_after_removal(self.selected, index, self.sessions.len());
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 enum Node {
-    Pane(SessionId),
+    Pane(Pane),
     Split {
         split: Split,
         first: Box<Node>,
@@ -72,7 +120,7 @@ pub struct PaneTree {
 impl Node {
     fn layout(&self, area: Rect, panes: &mut Vec<(SessionId, Rect)>) {
         match self {
-            Node::Pane(session) => panes.push((*session, area)),
+            Node::Pane(pane) => panes.push((pane.selected(), area)),
             Node::Split {
                 split: Split::Vertical,
                 first,
@@ -120,29 +168,43 @@ impl Node {
         }
     }
 
-    fn first_leaf(&self) -> SessionId {
+    fn first_selected(&self) -> SessionId {
         match self {
-            Node::Pane(session) => *session,
-            Node::Split { first, .. } => first.first_leaf(),
+            Node::Pane(pane) => pane.selected(),
+            Node::Split { first, .. } => first.first_selected(),
         }
     }
 
-    fn collect_leaves(&self, leaves: &mut Vec<SessionId>) {
+    fn collect_panes<'a>(&'a self, panes: &mut Vec<&'a Pane>) {
         match self {
-            Node::Pane(session) => leaves.push(*session),
+            Node::Pane(pane) => panes.push(pane),
             Node::Split { first, second, .. } => {
-                first.collect_leaves(leaves);
-                second.collect_leaves(leaves);
+                first.collect_panes(panes);
+                second.collect_panes(panes);
             }
         }
     }
 
+    fn is_pane_holding(&self, session: SessionId) -> bool {
+        matches!(self, Node::Pane(pane) if pane.sessions.contains(&session))
+    }
+
+    fn pane_holding(&mut self, session: SessionId) -> Option<&mut Pane> {
+        match self {
+            Node::Pane(pane) => pane.sessions.contains(&session).then_some(pane),
+            Node::Split { first, second, .. } => first
+                .pane_holding(session)
+                .or_else(|| second.pane_holding(session)),
+        }
+    }
+
     fn split_pane(&mut self, target: SessionId, split: Split, session: SessionId) -> bool {
-        if matches!(self, Node::Pane(pane) if *pane == target) {
+        if self.is_pane_holding(target) {
+            let first = std::mem::replace(self, Node::Pane(Pane::new(session)));
             *self = Node::Split {
                 split,
-                first: Box::new(Node::Pane(target)),
-                second: Box::new(Node::Pane(session)),
+                first: Box::new(first),
+                second: Box::new(Node::Pane(Pane::new(session))),
             };
             return true;
         }
@@ -159,28 +221,26 @@ impl Node {
         let Node::Split { first, second, .. } = self else {
             return None;
         };
-        if **first == Node::Pane(target) {
-            let sibling = std::mem::replace(second.as_mut(), Node::Pane(target));
-            let heir = sibling.first_leaf();
-            *self = sibling;
-            return Some(heir);
-        }
-        if **second == Node::Pane(target) {
-            let sibling = std::mem::replace(first.as_mut(), Node::Pane(target));
-            let heir = sibling.first_leaf();
-            *self = sibling;
-            return Some(heir);
-        }
-        first
-            .remove_pane(target)
-            .or_else(|| second.remove_pane(target))
+        let sibling = if first.is_pane_holding(target) {
+            second
+        } else if second.is_pane_holding(target) {
+            first
+        } else {
+            return first
+                .remove_pane(target)
+                .or_else(|| second.remove_pane(target));
+        };
+        let sibling = std::mem::replace(sibling.as_mut(), Node::Pane(Pane::new(target)));
+        let heir = sibling.first_selected();
+        *self = sibling;
+        Some(heir)
     }
 }
 
 impl PaneTree {
     pub fn new(session: SessionId) -> Self {
         Self {
-            root: Node::Pane(session),
+            root: Node::Pane(Pane::new(session)),
             focused: session,
         }
     }
@@ -190,9 +250,23 @@ impl PaneTree {
     }
 
     pub fn leaves(&self) -> Vec<SessionId> {
-        let mut leaves = Vec::new();
-        self.root.collect_leaves(&mut leaves);
-        leaves
+        self.panes()
+            .into_iter()
+            .flat_map(|pane| pane.sessions.iter().copied())
+            .collect()
+    }
+
+    pub fn panes(&self) -> Vec<&Pane> {
+        let mut panes = Vec::new();
+        self.root.collect_panes(&mut panes);
+        panes
+    }
+
+    pub fn open_tab(&mut self, session: SessionId) {
+        if let Some(pane) = self.root.pane_holding(self.focused) {
+            pane.open(session);
+            self.focused = session;
+        }
     }
 
     pub fn can_split(&self, split: Split, columns: usize, rows: usize) -> bool {
@@ -216,10 +290,13 @@ impl PaneTree {
     }
 
     pub fn close(&mut self, session: SessionId) -> Option<SessionId> {
-        if self.leaves().len() < 2 {
-            return None;
-        }
-        let heir = self.root.remove_pane(session)?;
+        let pane = self.root.pane_holding(session)?;
+        let heir = if pane.sessions.len() > 1 {
+            pane.close(session);
+            pane.selected()
+        } else {
+            self.root.remove_pane(session)?
+        };
         if self.focused == session {
             self.focused = heir;
         }
@@ -250,12 +327,12 @@ impl PaneTree {
     }
 
     pub fn focus(&mut self, session: SessionId) -> bool {
-        if self.leaves().contains(&session) {
-            self.focused = session;
-            true
-        } else {
-            false
-        }
+        let Some(pane) = self.root.pane_holding(session) else {
+            return false;
+        };
+        pane.select(session);
+        self.focused = session;
+        true
     }
 
     pub fn layout(&self, columns: usize, rows: usize) -> Vec<(SessionId, Rect)> {
@@ -503,5 +580,99 @@ mod tests {
         assert!(tree.can_split(Split::Vertical, 2, 24));
         assert!(!tree.can_split(Split::Horizontal, 80, 1));
         assert!(tree.can_split(Split::Horizontal, 80, 2));
+    }
+
+    fn tabs(tree: &PaneTree) -> Vec<(SessionId, Vec<SessionId>, SessionId)> {
+        tree.panes()
+            .into_iter()
+            .map(|pane| (pane.id(), pane.sessions().to_vec(), pane.selected()))
+            .collect()
+    }
+
+    #[test]
+    fn a_new_tab_joins_the_end_of_the_focused_pane_and_is_selected() {
+        let mut tree = PaneTree::new(id(1));
+        tree.open_tab(id(2));
+        tree.focus(id(1));
+        tree.open_tab(id(3));
+        assert_eq!(tabs(&tree), [(id(1), vec![id(1), id(2), id(3)], id(3))]);
+        assert_eq!(tree.focused(), id(3));
+        assert_eq!(tree.leaves(), vec![id(1), id(2), id(3)]);
+        assert_eq!(tree.layout(80, 24), vec![(id(3), rect(0, 0, 80, 24))]);
+    }
+
+    #[test]
+    fn tabs_in_one_pane_leave_the_other_pane_alone() {
+        let mut tree = PaneTree::new(id(1));
+        tree.open_tab(id(2));
+        tree.split(Split::Vertical, id(3));
+        let left = (id(1), vec![id(1), id(2)], id(2));
+        assert_eq!(tabs(&tree), [left.clone(), (id(3), vec![id(3)], id(3))]);
+
+        tree.open_tab(id(4));
+        assert_eq!(
+            tabs(&tree),
+            [left.clone(), (id(3), vec![id(3), id(4)], id(4))]
+        );
+        tree.focus(id(3));
+        assert_eq!(
+            tabs(&tree),
+            [left.clone(), (id(3), vec![id(3), id(4)], id(3))]
+        );
+        assert_eq!(tree.close(id(3)), Some(id(4)));
+        assert_eq!(tabs(&tree), [left, (id(3), vec![id(4)], id(4))]);
+    }
+
+    #[test]
+    fn moving_focus_between_panes_keeps_the_selected_tab_of_each() {
+        let mut tree = PaneTree::new(id(1));
+        tree.open_tab(id(2));
+        tree.focus(id(1));
+        tree.split(Split::Vertical, id(3));
+        tree.open_tab(id(4));
+        assert!(tree.move_focus(Direction::Left, 80, 24));
+        assert_eq!(tree.focused(), id(1));
+        assert!(tree.move_focus(Direction::Right, 80, 24));
+        assert_eq!(tree.focused(), id(4));
+    }
+
+    #[test]
+    fn closing_the_selected_tab_selects_the_next_one_or_else_the_previous() {
+        let mut tree = PaneTree::new(id(1));
+        tree.open_tab(id(2));
+        tree.open_tab(id(3));
+        tree.focus(id(2));
+        assert_eq!(tree.close(id(2)), Some(id(3)));
+        assert_eq!(tree.focused(), id(3));
+        assert_eq!(tree.close(id(3)), Some(id(1)));
+        assert_eq!(tree.focused(), id(1));
+    }
+
+    #[test]
+    fn closing_an_unselected_tab_keeps_the_selected_one() {
+        let mut tree = PaneTree::new(id(1));
+        tree.open_tab(id(2));
+        assert_eq!(tree.close(id(1)), Some(id(2)));
+        assert_eq!(tabs(&tree), [(id(1), vec![id(2)], id(2))]);
+        assert_eq!(tree.focused(), id(2));
+    }
+
+    #[test]
+    fn closing_a_tab_in_an_unfocused_pane_keeps_focus_where_it_was() {
+        let mut tree = PaneTree::new(id(1));
+        tree.open_tab(id(2));
+        tree.split(Split::Vertical, id(3));
+        assert_eq!(tree.close(id(2)), Some(id(1)));
+        assert_eq!(tree.focused(), id(3));
+    }
+
+    #[test]
+    fn closing_the_last_tab_in_a_pane_focuses_the_selected_tab_of_its_neighbour() {
+        let mut tree = PaneTree::new(id(1));
+        tree.open_tab(id(2));
+        tree.split(Split::Vertical, id(3));
+        assert_eq!(tree.close(id(3)), Some(id(2)));
+        assert_eq!(tabs(&tree), [(id(1), vec![id(1), id(2)], id(2))]);
+        assert_eq!(tree.focused(), id(2));
     }
 }
