@@ -655,7 +655,12 @@ impl Render for Trestle {
             .id("title-bar-buttons")
             .flex()
             .gap_1()
-            .on_hover(|hovered, window, _| set_window_draggable(window, !hovered))
+            .on_mouse_move(|_, window, _| set_window_draggable(window, false))
+            .on_hover(|hovered, window, _| {
+                if !hovered {
+                    set_window_draggable(window, true);
+                }
+            })
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .child(title_bar_button(
                 "title-tab-list-toggle",
