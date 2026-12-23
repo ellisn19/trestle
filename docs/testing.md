@@ -220,6 +220,10 @@ Run by hand after changes to the pane map, the tabs, or the status colours. The 
 5. Look at a tab running `zsh` and one with a very long name. Expect the ID, the dial, and the close button on both, and only the long name cut short.
 6. Run `trestle send` with the ID shown on a tab, with its leading zero. Expect the text in that tab.
 
+**Result (2026-12-22, commit 7bcc3f6, macOS 27.3):** all six steps passed on a Retina display, checked with window captures. A temporary build opened the panes at launch in place of the shortcuts, with the same drawing code.
+
+**Not tested yet:** a display that is not Retina.
+
 ## Title bar check (issue #12)
 
 Run by hand after changes to the title bar or its buttons. Scripted mouse events work if they are posted at the system level. Record the result below with the date and commit.
