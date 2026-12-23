@@ -207,6 +207,19 @@ Names that do not fit are cut short with an ellipsis. To see one, start the app 
 
 **Result (2026-12-21, commit 1ae2561):** all seven steps passed. Step 5 was run once and the others twice. Some scripted key presses did not reach the app: the first few in an earlier run, which was discarded, and one Cmd+T in a later run. A separate test of 128 presses lost none, 64 of them on the build before this change. The cause is not known.
 
+## Title bar check (issue #12)
+
+Run by hand after changes to the title bar or its buttons. Scripted mouse events work if they are posted at the system level. Record the result below with the date and commit.
+
+1. Start the app. Expect three buttons beside the traffic lights: the tab list toggle, a plus, and the layout button.
+2. Click the toggle twice. Expect the sidebar to hide and come back, and the terminal to widen and narrow. Click the layout button and repeat. Expect the same of the tab bar, with the terminal gaining and losing one row.
+3. Click the plus and type straight away. Expect a new session that receives the typing.
+4. Drag from each button. Expect the window to stay where it is. Rest the pointer on a button, type a few letters, then drag from it. Expect the same.
+5. Drag from the bare title bar. Expect the window to move.
+6. Double-click the bare title bar twice. Expect the window to zoom and return, or whatever the macOS title bar setting says.
+
+**Result (2026-12-22, commit d35edac, macOS 27.3):** all six steps passed with scripted mouse events. The same double-click also zoomed an ordinary macOS window. Dragging was also confirmed by hand.
+
 ## Not tested yet
 
 - **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.

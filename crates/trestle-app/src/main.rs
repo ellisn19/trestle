@@ -1,3 +1,5 @@
+mod window_drag;
+
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -6,10 +8,10 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use gpui::{
-    Action, App, Bounds, Context, Div, FocusHandle, IntoElement, KeyBinding, KeyDownEvent,
-    Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta, ScrollEvent,
-    ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, actions,
-    div, font, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
+    KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, Render, ScrollDelta,
+    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, actions, div, font, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use trestle_term::{
@@ -17,6 +19,7 @@ use trestle_term::{
     SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, close_sessions,
     colour_value, command_shell, default_name, grid_size, key_bytes, runs, socket_path,
 };
+use window_drag::set_window_draggable;
 
 const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const FONT_SIZE: f32 = 14.0;
@@ -52,6 +55,31 @@ fn tab_contents(name: &str, tree: &PaneTree, sessions: &SessionList<Session>) ->
         div().min_w_0().truncate().child(name.to_owned()),
         div().flex().flex_shrink_0().gap_1().children(markers),
     )
+}
+
+fn title_bar_button(
+    name: &'static str,
+    symbol: impl IntoElement,
+    action: impl Action + Clone,
+) -> Div {
+    div()
+        .debug_selector(move || name.to_owned())
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .size(px(24.))
+        .rounded_sm()
+        .text_color(rgb(0xdddddd))
+        .hover(|style| style.bg(rgb(0x3a3a3a)))
+        .on_mouse_down(
+            MouseButton::Left,
+            move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                window.dispatch_action(action.boxed_clone(), cx);
+            },
+        )
+        .child(symbol)
 }
 
 fn status_marker(status: Status) -> (&'static str, u32) {
@@ -117,6 +145,7 @@ actions!(
         SplitVertical,
         SplitHorizontal,
         ToggleTabLayout,
+        ToggleTabList,
         Quit
     ]
 );
@@ -143,7 +172,7 @@ struct Trestle {
     grid: (usize, usize),
     focus_handle: FocusHandle,
     scroll_remainder: f32,
-    sidebar_visible: bool,
+    tab_list_visible: bool,
     horizontal_tabs: bool,
     tab_scroll: ScrollHandle,
 }
@@ -219,7 +248,7 @@ impl Trestle {
             grid: (0, 0),
             focus_handle,
             scroll_remainder: 0.0,
-            sidebar_visible: true,
+            tab_list_visible: true,
             horizontal_tabs: false,
             tab_scroll: ScrollHandle::new(),
         }
@@ -235,12 +264,17 @@ impl Trestle {
     }
 
     fn sidebar_shown(&self) -> bool {
-        self.sidebar_visible && !self.horizontal_tabs
+        self.tab_list_visible && !self.horizontal_tabs
     }
 
-    fn toggle_sidebar(&mut self) {
-        self.sidebar_visible = !self.sidebar_visible;
+    fn tab_bar_shown(&self) -> bool {
+        self.tab_list_visible && self.horizontal_tabs
+    }
+
+    fn toggle_tab_list(&mut self) {
+        self.tab_list_visible = !self.tab_list_visible;
         self.reset_view();
+        self.reveal_selected_tab();
     }
 
     fn toggle_tab_layout(&mut self) {
@@ -481,7 +515,7 @@ impl Render for Trestle {
         } else {
             0.0
         };
-        let tab_bar_height = if self.horizontal_tabs {
+        let tab_bar_height = if self.tab_bar_shown() {
             TAB_BAR_HEIGHT
         } else {
             0.0
@@ -597,42 +631,44 @@ impl Render for Trestle {
                     .child(markers)
             });
         let sidebar_panel = div()
+            .debug_selector(|| "sidebar-panel".into())
             .flex()
             .flex_col()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .bg(rgb(0x181818))
             .children(sidebar);
-        let toggle = div()
-            .debug_selector(|| "sidebar-toggle".into())
+        let toggle_symbol = div()
             .flex()
-            .items_center()
-            .justify_center()
-            .size(px(24.))
+            .size(px(14.))
+            .border_1()
+            .border_color(rgb(0xbbbbbb))
             .rounded_sm()
-            .hover(|style| style.bg(rgb(0x3a3a3a)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                    this.toggle_sidebar();
-                    cx.notify();
-                }),
-            )
             .child(
                 div()
-                    .flex()
-                    .size(px(14.))
-                    .border_1()
-                    .border_color(rgb(0xbbbbbb))
-                    .rounded_sm()
-                    .child(
-                        div()
-                            .h_full()
-                            .w(px(5.))
-                            .border_r_1()
-                            .border_color(rgb(0xbbbbbb)),
-                    ),
+                    .h_full()
+                    .w(px(5.))
+                    .border_r_1()
+                    .border_color(rgb(0xbbbbbb)),
             );
+        let title_bar_buttons = div()
+            .id("title-bar-buttons")
+            .flex()
+            .gap_1()
+            .on_mouse_move(|_, window, _| set_window_draggable(window, false))
+            .on_hover(|hovered, window, _| {
+                if !hovered {
+                    set_window_draggable(window, true);
+                }
+            })
+            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
+            .child(title_bar_button(
+                "title-tab-list-toggle",
+                toggle_symbol,
+                ToggleTabList,
+            ))
+            .child(title_bar_button("title-new-session", "+", NewSession))
+            .child(title_bar_button("title-tab-layout", "▤", ToggleTabLayout));
         let toolbar = div()
             .flex()
             .items_center()
@@ -641,7 +677,12 @@ impl Render for Trestle {
             .pr_2()
             .bg(rgb(0x181818))
             .window_control_area(WindowControlArea::Drag)
-            .when(!self.horizontal_tabs, |bar| bar.child(toggle));
+            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
+                if event.click_count == 2 {
+                    window.titlebar_double_click();
+                }
+            })
+            .child(title_bar_buttons);
         let tab_entries = self
             .tabs
             .entries()
@@ -721,6 +762,7 @@ impl Render for Trestle {
             .track_scroll(&self.tab_scroll)
             .children(tab_entries);
         let tab_bar = div()
+            .debug_selector(|| "tab-bar".into())
             .flex()
             .items_center()
             .gap_1()
@@ -748,6 +790,10 @@ impl Render for Trestle {
             }))
             .on_action(cx.listener(|this, _: &ToggleTabLayout, _window, cx| {
                 this.toggle_tab_layout();
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTabList, _window, cx| {
+                this.toggle_tab_list();
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &SplitVertical, _window, cx| {
@@ -796,7 +842,7 @@ impl Render for Trestle {
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .child(toolbar)
-            .when(self.horizontal_tabs, |root| root.child(tab_bar))
+            .when(self.tab_bar_shown(), |root| root.child(tab_bar))
             .child(
                 div()
                     .flex()
@@ -1172,21 +1218,51 @@ mod tests {
         assert!(wide_left.0 > left_size.0 && wide_right.0 > right_size.0);
     }
 
-    #[gpui::test]
-    fn hiding_the_sidebar_gives_its_space_to_the_terminal(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
-        let columns = view.read_with(cx, |this, _| this.grid.0);
-
-        click(cx, TRAFFIC_LIGHT_INSET + 12.0, TOOLBAR_HEIGHT / 2.0);
-        assert!(view.read_with(cx, |this, _| this.grid.0) > columns);
-
-        click(cx, TRAFFIC_LIGHT_INSET + 12.0, TOOLBAR_HEIGHT / 2.0);
-        assert_eq!(view.read_with(cx, |this, _| this.grid.0), columns);
-    }
-
     fn click_element(cx: &mut VisualTestContext, name: &'static str) {
         let bounds = cx.debug_bounds(name).expect("element is on screen");
         cx.simulate_click(bounds.center(), Modifiers::default());
+    }
+
+    #[gpui::test]
+    fn the_toggle_hides_and_restores_the_sidebar_with_the_terminal_grid(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        assert!(cx.debug_bounds("title-tab-list-toggle").is_some());
+        let shown = view.read_with(cx, |this, _| this.grid);
+        assert!(cx.debug_bounds("sidebar-panel").is_some());
+
+        click_element(cx, "title-tab-list-toggle");
+
+        assert!(cx.debug_bounds("sidebar-panel").is_none());
+        let hidden = view.read_with(cx, |this, _| this.grid);
+        assert!(hidden.0 > shown.0);
+
+        click_element(cx, "title-tab-list-toggle");
+
+        assert!(cx.debug_bounds("sidebar-panel").is_some());
+        assert_eq!(view.read_with(cx, |this, _| this.grid), shown);
+    }
+
+    #[gpui::test]
+    fn the_toggle_hides_and_restores_the_tab_bar_with_the_terminal_grid(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes("cmd-b");
+        let cell = cx.update(|_, app| terminal_cell_width(app));
+        let shown = view.read_with(cx, |this, _| this.grid);
+        assert!(cx.debug_bounds("tab-bar").is_some());
+        assert!(cx.debug_bounds("title-tab-list-toggle").is_some());
+
+        click_element(cx, "title-tab-list-toggle");
+
+        assert!(cx.debug_bounds("tab-bar").is_none());
+        assert_eq!(
+            view.read_with(cx, |this, _| this.grid),
+            grid_size(800.0, 600.0 - TOOLBAR_HEIGHT, cell, LINE_HEIGHT)
+        );
+
+        click_element(cx, "title-tab-list-toggle");
+
+        assert!(cx.debug_bounds("tab-bar").is_some());
+        assert_eq!(view.read_with(cx, |this, _| this.grid), shown);
     }
 
     const TAB_ENTRY_NAMES: [&str; 12] = [
@@ -1463,27 +1539,156 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_sidebar_button_is_hidden_in_the_horizontal_layout(cx: &mut TestAppContext) {
-        let (_view, cx) = open_window(cx);
-        assert!(cx.debug_bounds("sidebar-toggle").is_some());
-
-        cx.simulate_keystrokes("cmd-b");
-
-        assert!(cx.debug_bounds("sidebar-toggle").is_none());
-    }
-
-    #[gpui::test]
-    fn a_hidden_sidebar_stays_hidden_after_switching_layouts_and_back(cx: &mut TestAppContext) {
+    fn a_hidden_tab_list_stays_hidden_after_switching_layouts_and_back(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
+        let cell = cx.update(|_, app| terminal_cell_width(app));
         let shown = view.read_with(cx, |this, _| this.grid);
-        click_element(cx, "sidebar-toggle");
+        assert!(cx.debug_bounds("title-tab-list-toggle").is_some());
+        click_element(cx, "title-tab-list-toggle");
         let hidden = view.read_with(cx, |this, _| this.grid);
         assert!(hidden.0 > shown.0);
 
-        cx.simulate_keystrokes("cmd-b cmd-b");
+        cx.simulate_keystrokes("cmd-b");
 
-        assert!(cx.debug_bounds("sidebar-toggle").is_some());
+        assert!(cx.debug_bounds("tab-bar").is_none());
+        assert_eq!(
+            view.read_with(cx, |this, _| this.grid),
+            grid_size(800.0, 600.0 - TOOLBAR_HEIGHT, cell, LINE_HEIGHT)
+        );
+
+        cx.simulate_keystrokes("cmd-b");
+
+        assert!(cx.debug_bounds("sidebar-panel").is_none());
         assert_eq!(view.read_with(cx, |this, _| this.grid), hidden);
+    }
+
+    #[gpui::test]
+    fn the_layout_button_switches_layouts_like_cmd_b(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        assert!(cx.debug_bounds("title-tab-layout").is_some());
+        let vertical = view.read_with(cx, |this, _| this.grid);
+
+        cx.simulate_keystrokes("cmd-b");
+        let horizontal = view.read_with(cx, |this, _| this.grid);
+        assert!(cx.debug_bounds("tab-bar").is_some());
+        cx.simulate_keystrokes("cmd-b");
+        assert_eq!(view.read_with(cx, |this, _| this.grid), vertical);
+
+        click_element(cx, "title-tab-layout");
+
+        assert!(cx.debug_bounds("tab-bar").is_some());
+        assert_eq!(view.read_with(cx, |this, _| this.grid), horizontal);
+
+        click_element(cx, "title-tab-layout");
+
+        assert!(cx.debug_bounds("sidebar-panel").is_some());
+        assert_eq!(view.read_with(cx, |this, _| this.grid), vertical);
+    }
+
+    #[gpui::test]
+    fn the_new_session_button_matches_cmd_t(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        assert!(cx.debug_bounds("title-new-session").is_some());
+
+        click_element(cx, "title-new-session");
+
+        assert_eq!(
+            view.read_with(cx, |this, _| (
+                this.tabs.entries().len(),
+                this.sessions.entries().len(),
+                selected_index(this)
+            )),
+            (2, 2, Some(1))
+        );
+        let new_session = view.read_with(cx, |this, _| this.tabs.entries()[1].value().focused());
+        assert_eq!(
+            view.read_with(cx, |this, _| focused(this)),
+            Some(new_session)
+        );
+    }
+
+    const TITLE_BAR_BUTTONS: [&str; 3] = [
+        "title-tab-list-toggle",
+        "title-new-session",
+        "title-tab-layout",
+    ];
+
+    fn assert_title_bar_buttons_are_drawn(cx: &mut VisualTestContext) {
+        for name in TITLE_BAR_BUTTONS {
+            assert!(cx.debug_bounds(name).is_some(), "{name} is not drawn");
+        }
+        let bounds: Vec<_> = TITLE_BAR_BUTTONS
+            .into_iter()
+            .filter_map(|name| cx.debug_bounds(name))
+            .collect();
+        assert!(
+            bounds
+                .iter()
+                .all(|bounds| bounds.left() >= px(TRAFFIC_LIGHT_INSET)
+                    && bounds.center().y < px(TOOLBAR_HEIGHT)),
+            "{bounds:?} is not in the title bar beside the traffic lights"
+        );
+        assert!(
+            bounds
+                .windows(2)
+                .all(|pair| pair[0].left() < pair[1].left())
+        );
+    }
+
+    #[gpui::test]
+    fn all_three_title_bar_buttons_are_drawn_in_both_layouts(cx: &mut TestAppContext) {
+        let (_view, cx) = open_window(cx);
+        assert_title_bar_buttons_are_drawn(cx);
+
+        cx.simulate_keystrokes("cmd-b");
+
+        assert!(cx.debug_bounds("tab-bar").is_some());
+        assert_title_bar_buttons_are_drawn(cx);
+    }
+
+    #[gpui::test]
+    fn showing_the_tab_bar_again_brings_the_selected_tab_into_view(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        cx.simulate_keystrokes(
+            "cmd-b cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t cmd-t",
+        );
+        assert_eq!(view.read_with(cx, |this, _| this.tabs.entries().len()), 12);
+        assert!(entry_in_view(cx, TAB_ENTRY_NAMES[11]));
+
+        assert!(cx.debug_bounds("title-tab-list-toggle").is_some());
+        click_element(cx, "title-tab-list-toggle");
+        assert!(cx.debug_bounds("tab-bar").is_none());
+        cx.simulate_keystrokes("cmd-1");
+        assert_eq!(view.read_with(cx, |this, _| selected_index(this)), Some(0));
+
+        click_element(cx, "title-tab-list-toggle");
+
+        assert!(cx.debug_bounds("tab-bar").is_some());
+        assert!(entry_in_view(cx, TAB_ENTRY_NAMES[0]));
+    }
+
+    #[gpui::test]
+    fn typing_reaches_the_focused_session_after_title_bar_clicks(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        let [first] = view.read_with(cx, |this, _| panes(this))[..] else {
+            panic!("expected one pane");
+        };
+        wait_until(&view, cx, |this| shows(this, first, "READY>"));
+        assert!(cx.debug_bounds("title-tab-layout").is_some());
+
+        click_element(cx, "title-tab-layout");
+        click_element(cx, "title-new-session");
+        let second = view
+            .read_with(cx, |this, _| focused(this))
+            .expect("focused pane");
+        assert_ne!(second, first);
+        click_element(cx, "title-tab-list-toggle");
+        wait_until(&view, cx, |this| shows(this, second, "READY>"));
+
+        type_line(cx, "echo T$((40+2))");
+
+        wait_until(&view, cx, |this| shows(this, second, "T42"));
+        assert!(!view.read_with(cx, |this, _| shows(this, first, "T42")));
     }
 
     #[gpui::test]
