@@ -3467,8 +3467,37 @@ mod tests {
     ) -> (Entity<Trestle>, SessionId, &mut VisualTestContext) {
         let (view, cx) = open_window(cx);
         let pane = view.read_with(cx, |this, _| panes(this)[0]);
-        wait_until(&view, cx, |this| shows(this, pane, "READY>"));
+        wait_for_settled_prompt(&view, cx, pane);
         (view, pane, cx)
+    }
+
+    fn open_window_with_two_prompts(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Trestle>, [SessionId; 2], &mut VisualTestContext) {
+        let (view, first, cx) = open_window_with_prompt(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let second = view.read_with(cx, |this, _| panes(this)[1]);
+        for pane in [first, second] {
+            wait_for_settled_prompt(&view, cx, pane);
+        }
+        (view, [first, second], cx)
+    }
+
+    fn wait_for_settled_prompt(
+        view: &Entity<Trestle>,
+        cx: &mut VisualTestContext,
+        pane: SessionId,
+    ) {
+        wait_until(view, cx, |this| shows(this, pane, "READY>"));
+        let text = "echo SETTLED$((40+2))".to_owned();
+        handle(view, cx, Request::Send { id: pane, text });
+        wait_until(view, cx, |this| shows(this, pane, "SETTLED42"));
+        let text = "clear".to_owned();
+        handle(view, cx, Request::Send { id: pane, text });
+        wait_until(view, cx, |this| {
+            let session = this.sessions.get(pane);
+            session.is_some_and(|session| session.screen_lines()[0] == "READY>")
+        });
     }
 
     #[gpui::test]
@@ -3501,10 +3530,7 @@ mod tests {
 
     #[gpui::test]
     fn a_drag_stays_in_the_pane_where_it_started(cx: &mut TestAppContext) {
-        let (view, first, cx) = open_window_with_prompt(cx);
-        cx.simulate_keystrokes("cmd-d");
-        let second = view.read_with(cx, |this, _| panes(this)[1]);
-        wait_until(&view, cx, |this| shows(this, second, "READY>"));
+        let (view, [first, second], cx) = open_window_with_two_prompts(cx);
 
         let (from, to) = (text_cell(cx, first, 0, 1.2), text_cell(cx, second, 0, 3.8));
         drag(cx, from, to);
@@ -3515,10 +3541,7 @@ mod tests {
 
     #[gpui::test]
     fn a_click_or_a_selection_in_another_pane_clears_the_selection(cx: &mut TestAppContext) {
-        let (view, first, cx) = open_window_with_prompt(cx);
-        cx.simulate_keystrokes("cmd-d");
-        let second = view.read_with(cx, |this, _| panes(this)[1]);
-        wait_until(&view, cx, |this| shows(this, second, "READY>"));
+        let (view, [first, second], cx) = open_window_with_two_prompts(cx);
         let (from, to) = (text_cell(cx, first, 0, 1.2), text_cell(cx, first, 0, 3.8));
         drag(cx, from, to);
 
@@ -3599,10 +3622,7 @@ mod tests {
 
     #[gpui::test]
     fn cmd_v_pastes_only_into_the_focused_pane(cx: &mut TestAppContext) {
-        let (view, first, cx) = open_window_with_prompt(cx);
-        cx.simulate_keystrokes("cmd-d");
-        let second = view.read_with(cx, |this, _| panes(this)[1]);
-        wait_until(&view, cx, |this| shows(this, second, "READY>"));
+        let (view, [first, second], cx) = open_window_with_two_prompts(cx);
         select_prompt(cx, first);
         cx.simulate_keystrokes("cmd-alt-right");
         assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(second));
@@ -3634,7 +3654,7 @@ mod tests {
     fn ctrl_c_interrupts_the_program_while_text_is_selected(cx: &mut TestAppContext) {
         let (view, pane, cx) = open_window_with_prompt(cx);
         set_clipboard(cx, "before");
-        type_line(cx, "echo ON$((40+2)); sleep 60");
+        type_line(cx, "/bin/sh -c 'echo ON$((40+2)); exec sleep 60'");
         wait_until(&view, cx, |this| shows(this, pane, "ON42"));
         select_prompt(cx, pane);
 
