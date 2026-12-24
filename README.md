@@ -75,4 +75,6 @@ Run `scripts/check.sh` before every push. [docs/testing.md](docs/testing.md) cov
 
 ## License
 
-Not yet chosen. A license will be added before the first public release.
+Copyright (C) 2026 ellisn19
+
+Trestle is open source under the [GNU General Public License v3.0](LICENSE). You can use, change, and share it. If you distribute it, changed or not, you must make the source code available under the same license. It comes with no warranty.
