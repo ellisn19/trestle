@@ -29,4 +29,3 @@ Text in a session could not be selected or copied, and nothing could be pasted. 
 
 - Programs do not get mouse events, so dragging in `vim` or `tmux` selects text on screen and does nothing in the program.
 - Some text changes colour while it is selected, such as dim grey in Tokyo Night, Nord, and Catppuccin.
-- Text after a double-width character is drawn slightly out of line, so the mouse can be a little off there.

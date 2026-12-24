@@ -71,6 +71,8 @@ Window tests start an interactive `/bin/sh` with a cleared environment and a fix
 Image tests open the view with a real `/bin/sh`, draw it, and read colours from the result. They need no display, but they need a Mac with Metal.
 
 - Plain, coloured, inverse, and selected text and the cursor, in every palette.
+- Bold, italic, and underlined text, alone, together, and under the cursor.
+- The column of each character after changes of colour and style, double-width characters, and characters that Menlo does not have.
 - The focused pane's outline and the selected tab's bar, in every palette.
 - The mark for each status, on the tab and in the sidebar, in the default palette.
 - The tick where three panes meet, at normal and Retina resolution.
@@ -81,7 +83,7 @@ Follow these rules when adding one:
 - **Palette colours.** Name the palette's colour in the test. Do not ask the app which colour it uses.
 - **See it fail.** The app often draws the thing already, so break it for a moment and check that the test fails.
 
-These still need the manual checks: the shapes of letters and icons, the bridge, the CPU and memory display, the moving Spotify bars, wide characters, and how the whole window looks.
+These still need the manual checks: the shapes of letters and icons, the bridge, the CPU and memory display, the moving Spotify bars, emoji, and how the whole window looks.
 
 ## vttest (manual)
 
