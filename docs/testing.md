@@ -242,6 +242,19 @@ Run by hand after changes to the colours, the line drawings, the bridge, or the 
 
 **Not tested yet:** step 9. Turning off `NSHighResolutionCapable` in a copy of the app bundle did not lower the resolution. A window test checks that the ticks stay clear of the text at normal resolution, but not how the lines look.
 
+## Copy and paste check (issue #41)
+
+Run by hand after changes to selecting, copying, pasting, or the selection colours. Set `TRESTLE_SOCKET` to a path in a new folder, so the check does not change your own palette. Record the result below with the date and commit.
+
+1. Drag over part of a line. Expect the text to be marked as you drag, and to stay marked when you let go.
+2. Double-click a file path, then triple-click a line that wraps. Expect the whole path, then both rows of the line.
+3. Choose Edit > Copy, then paste into another app. Expect the wrapped line as one line.
+4. Print 100 lines, drag from the middle of the pane to above it, and hold still. Expect the pane to keep scrolling and the selection to grow.
+5. Select a word, then print more lines. Expect the mark to move up with the word.
+6. Click once. Expect the mark to go away.
+7. Choose Edit > Paste. Expect the text in the focused pane.
+8. Select text in each of the nine palettes. Expect the mark to be easy to see, and the text on it easy to read.
+
 ## Palette check (issue #36)
 
 Run by hand after changes to the palettes, the `trestle palette` command, or how colours are drawn. Set `TRESTLE_SOCKET` to a path in a new folder, so the check does not change your own choice. Record the result below with the date and commit.
