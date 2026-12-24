@@ -254,6 +254,8 @@ Run by hand after changes to the palettes, the `trestle palette` command, or how
 6. Choose nord, quit the app, and start it again. Expect nord.
 7. Quit the app, write `pink` in the `palette` file, and start it. Expect violet.
 
+**Result (2026-12-23, commit 0892d8d, macOS 27.3):** all seven steps passed on a Retina display, with an invented track sent by a script. Claude checked the colours with window captures and the rest from the command's output. Black, the first standard colour, is hard to see in most palettes, and in Gruvbox it is the same as the background, as published.
+
 ## Spotify check (issue #35)
 
 Run by hand after changes to the track, the bars, or the title bar. A script can stand in for Spotify by sending the distributed notification `com.spotify.client.PlaybackStateChanged` with the texts `Player State`, `Name`, and `Artist`. Record the result below with the date and commit.
