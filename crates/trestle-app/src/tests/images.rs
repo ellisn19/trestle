@@ -61,6 +61,16 @@ impl Image {
         })
     }
 
+    fn pixels(&self, area: &Area) -> Vec<u32> {
+        let steps = |length: f32| 0..(length * self.scale).round() as usize;
+        let left = (area.x * self.scale).round() as usize;
+        let top = (area.y * self.scale).round() as usize;
+        steps(area.height)
+            .flat_map(|row| steps(area.width).map(move |column| (left + column, top + row)))
+            .map(|(column, row)| self.colours[row * self.width + column])
+            .collect()
+    }
+
     fn shows(&self, area: &Area, colour: u32) -> bool {
         self.extent(area, colour).is_some()
     }
@@ -453,4 +463,133 @@ fn the_cursor_covers_the_whole_of_a_wide_character() {
         .extent(&first_row, red)
         .expect("the cursor is drawn");
     assert!((block.width - wide.width).abs() <= 0.5, "{}", block.width);
+}
+
+fn ink(image: &Image, area: &Area) -> u64 {
+    let background = DEFAULT_PALETTE.terminal.background;
+    let green = |colour: u32| u64::from(colour >> 8 & 0xff);
+    let pixels = image.pixels(area).into_iter();
+    pixels
+        .map(|pixel| green(pixel).abs_diff(green(background)))
+        .sum()
+}
+
+#[test]
+fn bold_and_italic_text_have_their_own_shapes() {
+    let mut drawn = DrawnWindow::open();
+    drawn.run("for style in 0 1 3 '1;3'; do printf \"\\033[${style}mHill\\033[0m\\n\"; done");
+    let words: Vec<Area> = (0..4).map(|row| drawn.text_cells(row, 0..4)).collect();
+    let image = drawn.image();
+
+    let [plain, bold, italic, both] = &words[..] else {
+        panic!("there are four words");
+    };
+    assert!(ink(&image, bold) * 10 > ink(&image, plain) * 11);
+    assert!(ink(&image, both) * 10 > ink(&image, italic) * 11);
+    let shapes = [plain, bold, italic, both].map(|word| image.pixels(word));
+    for (index, shape) in shapes.iter().enumerate() {
+        assert!(!shapes[..index].contains(shape), "word {index}");
+    }
+}
+
+#[test]
+fn an_underline_runs_the_whole_length_of_the_text_in_its_colour() {
+    let mut drawn = DrawnWindow::open();
+    let session = drawn.focused();
+    drawn.run(
+        "printf '\\033[31mno no\\033[0m\\n\\033[4;31mno no  \\033[0m\\n\\033[4;7mno no\\033[0m\\n\\033[1;3;4mno no\\033[0m\\n\\033[4;31m\\344\\270\\255\\033[0m\\n'",
+    );
+    drawn.update(|this| {
+        let in_word = CellPoint {
+            row: 3,
+            column: 0,
+            right_half: false,
+        };
+        this.start_selection(session, in_word, SelectionUnit::Line);
+    });
+    let TerminalColours {
+        standard,
+        text,
+        background,
+    } = DEFAULT_PALETTE.terminal;
+    let image = drawn.image();
+    let mut lines = |row: usize, columns: usize, colour: u32| {
+        let area = drawn.text_cells(row, 0..columns);
+        let across = (area.width * image.scale) as usize - 1;
+        let pixels = image.pixels(&area);
+        let width = (area.width * image.scale).round() as usize;
+        let full = |line: &&[u32]| line.iter().filter(|pixel| **pixel == colour).count() >= across;
+        pixels.chunks(width).filter(full).count()
+    };
+
+    assert_eq!(lines(0, 5, standard[1]), 0);
+    assert_eq!(lines(1, 7, standard[1]), 2);
+    assert_eq!(lines(2, 5, background), 2);
+    assert_eq!(lines(3, 5, text), 2);
+    assert_eq!(lines(4, 2, standard[1]), 2);
+}
+
+#[test]
+fn styled_text_stays_in_its_columns() {
+    let mut drawn = DrawnWindow::open();
+    let changes = "\\033[0;1mx\\033[0;3mx\\033[0;4;31mx\\033[0;1;3mx".repeat(10);
+    drawn.run(&format!("printf '{changes}\\033[0;44m \\033[0m\\n'"));
+    let blue = DEFAULT_PALETTE.terminal.standard[4];
+    let row = drawn.text_cells(0, 0..70);
+    let cell = drawn.text_cells(0, 40..41);
+    let block = drawn
+        .image()
+        .extent(&row, blue)
+        .expect("the block is drawn");
+    assert!((block.x - cell.x).abs() <= 0.5, "{}", block.x);
+}
+
+#[test]
+fn text_under_the_cursor_keeps_its_style() {
+    let mut drawn = DrawnWindow::open();
+    let session = drawn.focused();
+    let mut shapes = Vec::new();
+    for style in ["0", "1", "3", "4"] {
+        drawn.update(|this| {
+            let session = this.focused_session().expect("a pane has the focus");
+            session.send_line(&format!(
+                "clear; printf 'S%s\\n\\033[{style}mH\\033[D' {style}; read x"
+            ));
+        });
+        drawn.wait_until(|this| {
+            let printed = |session: &Session| {
+                let lines = session.screen_lines();
+                lines[0] == format!("S{style}")
+                    && lines[1] == "H"
+                    && session.cursor() == Some((1, 0))
+            };
+            this.sessions.get(session).is_some_and(printed)
+        });
+        let cell = drawn.text_cells(1, 0..1);
+        shapes.push(drawn.image().pixels(&cell));
+        drawn.update(|this| {
+            let session = this.focused_session().expect("a pane has the focus");
+            session.send_line("");
+        });
+    }
+    for (index, shape) in shapes.iter().enumerate() {
+        assert!(!shapes[..index].contains(shape), "style {index}");
+    }
+}
+
+#[test]
+fn lines_and_blocks_look_the_same_in_every_style() {
+    let mut drawn = DrawnWindow::open();
+    let shapes = "\\342\\224\\214\\342\\224\\200\\342\\224\\202\\342\\226\\210";
+    drawn.run(&format!(
+        "printf '{shapes}\\n\\n\\033[1m{shapes}\\033[0m\\n\\n\\033[3m{shapes}\\033[0m\\n'"
+    ));
+    let words: Vec<Area> = (0..3)
+        .map(|word| drawn.text_cells(word * 2, 0..4))
+        .collect();
+    let image = drawn.image();
+    let [plain, bold, italic] = [0, 1, 2].map(|word| image.pixels(&words[word]));
+    assert!(ink(&image, &words[0]) > 0);
+    assert!(bold == plain, "bold");
+    assert!(italic == plain, "italic");
 }

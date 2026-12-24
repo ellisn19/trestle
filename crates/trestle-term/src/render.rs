@@ -45,6 +45,10 @@ pub fn grid_size(width: f32, height: f32, cell_width: f32, cell_height: f32) -> 
     (columns, lines)
 }
 
+pub fn is_line_or_block(character: char) -> bool {
+    matches!(character, '\u{2500}'..='\u{259f}')
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
     pub text: Color,
@@ -64,7 +68,8 @@ pub struct Cell {
 
 impl Cell {
     fn joins_others(&self) -> bool {
-        let fits_one_column = matches!(self.character, ' '..='~' | '\u{2500}'..='\u{259f}');
+        let fits_one_column =
+            matches!(self.character, ' '..='~') || is_line_or_block(self.character);
         fits_one_column && self.marks.is_empty()
     }
 

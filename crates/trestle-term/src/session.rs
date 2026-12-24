@@ -23,7 +23,7 @@ use alacritty_terminal::tty::{self, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
 use crate::input::paste_bytes;
-use crate::render::{Cell, Style, colour_value};
+use crate::render::{Cell, Style, colour_value, is_line_or_block};
 use crate::selection::{CellPoint, SelectionUnit, selected_text};
 
 const LINES: usize = 24;
@@ -101,6 +101,7 @@ fn drawn_cell(cell: &GridCell) -> Cell {
     } else {
         1
     };
+    let has_faces = !is_line_or_block(cell.c);
     Cell {
         character: if cell.c == '\t' { ' ' } else { cell.c },
         marks: cell.zerowidth().unwrap_or_default().to_vec(),
@@ -108,8 +109,8 @@ fn drawn_cell(cell: &GridCell) -> Cell {
         style: Style {
             text,
             background,
-            bold: cell.flags.contains(Flags::BOLD),
-            italic: cell.flags.contains(Flags::ITALIC),
+            bold: has_faces && cell.flags.contains(Flags::BOLD),
+            italic: has_faces && cell.flags.contains(Flags::ITALIC),
             underlined: cell.flags.intersects(Flags::ALL_UNDERLINES),
         },
     }

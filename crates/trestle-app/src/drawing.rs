@@ -15,6 +15,7 @@ const CLOSE_SIZE: f32 = 7.0;
 const THIN: f32 = 1.0;
 const THICK: f32 = 2.0;
 const TICK_ARM: f32 = 7.0;
+const UNDERLINE_TOP: f32 = LINE_HEIGHT - 2.0;
 pub const BRIDGE_HEIGHT: f32 = 130.0;
 pub const STATS_WIDTH: f32 = 252.0;
 const GRAPH_HEIGHT: f32 = 10.0;
@@ -106,10 +107,18 @@ pub fn screen(
                 let place = run_area(*row, run, cell_width, area);
                 let background = colour_value(run.style.background, &palette.terminal);
                 window.paint_quad(fill(place, rgb(background)));
+                if run.style.underlined {
+                    let line = Bounds::new(
+                        place.origin + point(px(0.), px(UNDERLINE_TOP)),
+                        size(place.size.width, px(THIN)),
+                    );
+                    let colour = colour_value(run.style.text, &palette.terminal);
+                    window.paint_quad(fill(line, rgb(colour)));
+                }
             }
             for (row, run) in &layer {
                 let origin = run_area(*row, run, cell_width, area).origin;
-                paint_text(run, origin, cell_width, &palette.terminal, window, cx);
+                paint_text(run, origin, &palette.terminal, window, cx);
             }
         }
     };
@@ -128,14 +137,20 @@ fn run_area(row: usize, run: &Run, cell_width: f32, screen: Bounds<Pixels>) -> B
 fn paint_text(
     run: &Run,
     origin: Point<Pixels>,
-    cell_width: f32,
     colours: &TerminalColours,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let mut face = font(TERMINAL_FONT);
+    if run.style.bold {
+        face = face.bold();
+    }
+    if run.style.italic {
+        face = face.italic();
+    }
     let style = TextRun {
         len: run.text.len(),
-        font: font(TERMINAL_FONT),
+        font: face,
         color: rgb(colour_value(run.style.text, colours)).into(),
         background_color: None,
         underline: None,
@@ -144,7 +159,7 @@ fn paint_text(
     let text = run.text.clone().into();
     let line = window
         .text_system()
-        .shape_line(text, px(FONT_SIZE), &[style], Some(px(cell_width)));
+        .shape_line(text, px(FONT_SIZE), &[style], None);
     line.paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
         .expect("draw a run of text");
 }
