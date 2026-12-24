@@ -1,5 +1,6 @@
 mod drawing;
 mod input;
+mod sidebar;
 mod sound_bars;
 mod spotify;
 mod system_stats;
@@ -15,26 +16,25 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use drawing::{
-    BRIDGE_HEIGHT, STATS_WIDTH, bridge, plus_symbol, stats_view, toggle_symbol, track_view,
-};
+use drawing::{STATS_WIDTH, plus_symbol, stats_view, toggle_symbol, track_view};
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, MouseButton,
-    MouseDownEvent, Render, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowOptions, div, prelude::*, px, rgb, size,
+    MouseDownEvent, Render, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use input::{NewVerticalTab, ToggleTabList, bind_keys, handle_input, set_up_menu};
+use sidebar::SIDEBAR_WIDTH;
 use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use tab_row::TabRow;
 use terminal::terminal_cell_width;
 use trestle_term::{
-    CellPoint, ControlServer, Direction, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree,
-    Pending, Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, SelectionUnit, Session,
-    SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, Track, close_sessions,
-    command_shell, default_name, grid_size, rows_leave_room, socket_path,
+    CellPoint, ControlServer, Direction, PALETTES, Palette, Pane, PaneTree, Pending, Rect, Reply,
+    Request, SOCKET_ENV_VAR, SavedPalette, SelectionUnit, Session, SessionConfig, SessionId,
+    SessionList, SessionSummary, Split, Track, close_sessions, command_shell, default_name,
+    grid_size, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -42,11 +42,6 @@ const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const TERMINAL_FONT: &str = "Menlo";
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
-const SIDEBAR_WIDTH: f32 = 160.0;
-const SIDEBAR_ROW_HEIGHT: f32 = LINE_HEIGHT + 8.0;
-const PANE_MAP_SIZE: (usize, usize) = (28, 18);
-const SMALLEST_PANE_CELL: (usize, usize) = (6, 8);
-const SINGLE_CELL_WIDTH: usize = 12;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const BAR_THICKNESS: f32 = 2.0;
 const TRAFFIC_LIGHT_INSET: f32 = 80.0;
@@ -57,79 +52,6 @@ const TRACK_MIN_WIDTH: f32 = 120.0;
 const TRACK_MAX_WIDTH: f32 = 260.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
-
-fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>, palette: &Palette) -> Div {
-    let map = PaneMap::new(tree, PANE_MAP_SIZE, SMALLEST_PANE_CELL, |session| {
-        sessions
-            .get(session)
-            .map_or(Status::Finished, Session::status)
-    });
-    let (width, height) = PANE_MAP_SIZE;
-    match map {
-        PaneMap::Cells(cells) => div()
-            .relative()
-            .flex_shrink_0()
-            .w(px(width as f32))
-            .h(px(height as f32))
-            .children(cells.into_iter().map(|cell| pane_cell(cell, palette))),
-        PaneMap::Single { status, panes } => div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .gap_1()
-            .child(
-                status_cell(status, SINGLE_CELL_WIDTH, height, palette)
-                    .debug_selector(move || format!("map-single-{status}")),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("map-panes-{panes}"))
-                    .text_size(px(10.))
-                    .child(panes.to_string()),
-            ),
-    }
-}
-
-fn pane_cell(cell: PaneCell, palette: &Palette) -> Div {
-    let PaneCell {
-        pane,
-        rect,
-        status,
-        waiting_count,
-    } = cell;
-    status_cell(status, rect.columns, rect.rows, palette)
-        .debug_selector(move || format!("map-cell-{pane}-{status}"))
-        .absolute()
-        .left(px(rect.column as f32))
-        .top(px(rect.row as f32))
-        .children(waiting_count.map(|count| {
-            let name = format!("map-count-{pane}-{count}");
-            div()
-                .debug_selector(move || name)
-                .text_size(px(8.))
-                .line_height(px(8.))
-                .text_color(rgb(palette.chrome))
-                .child(count)
-        }))
-}
-
-fn status_cell(status: Status, width: usize, height: usize, palette: &Palette) -> Div {
-    let colour = rgb(palette.status(status));
-    div()
-        .flex()
-        .flex_shrink_0()
-        .items_center()
-        .justify_center()
-        .w(px(width as f32))
-        .h(px(height as f32))
-        .when(status == Status::WaitingForInput, |cell| cell.bg(colour))
-        .when(status != Status::WaitingForInput, |cell| {
-            cell.border_1().border_color(colour)
-        })
-        .when(status == Status::Running, |cell| {
-            cell.child(div().size(px(2.)).bg(colour))
-        })
-}
 
 fn title_bar_button(
     name: &'static str,
@@ -687,72 +609,8 @@ impl Render for Trestle {
             }
         }
         self.reveal_selected_tabs(&panes);
+        let sidebar = self.sidebar(viewport, cx);
         let terminal_panes = self.terminal_panes(&panes, cell_width, cx);
-        let selected_tab = self.tabs.selected().map(|entry| entry.id());
-        let sidebar = self
-            .tabs
-            .entries()
-            .iter()
-            .enumerate()
-            .map(|(index, entry)| {
-                div()
-                    .debug_selector(move || format!("vertical-tab-{index}"))
-                    .relative()
-                    .flex()
-                    .flex_shrink_0()
-                    .justify_between()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .text_color(rgb(palette.text))
-                    .when(selected_tab == Some(entry.id()), |row| {
-                        row.bg(rgb(palette.selected)).child(
-                            div()
-                                .debug_selector(move || format!("vertical-tab-bar-{index}"))
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .w(px(BAR_THICKNESS))
-                                .h_full()
-                                .bg(rgb(palette.accent)),
-                        )
-                    })
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
-                            this.select_vertical_tab(index);
-                            cx.notify();
-                        }),
-                    )
-                    .child(div().min_w_0().truncate().child(entry.name().to_owned()))
-                    .child(pane_map(entry.value(), &self.sessions, palette))
-            });
-        let bridge_fits = rows_leave_room(
-            self.tabs.entries().len(),
-            SIDEBAR_ROW_HEIGHT,
-            f32::from(viewport.height) - TOOLBAR_HEIGHT,
-            BRIDGE_HEIGHT,
-        );
-        let sidebar_panel = div()
-            .debug_selector(|| "sidebar-panel".into())
-            .flex()
-            .flex_col()
-            .w(px(SIDEBAR_WIDTH))
-            .h_full()
-            .bg(rgb(palette.chrome))
-            .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
-            .child(
-                div()
-                    .id("vertical-tabs")
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.sidebar_scroll)
-                    .children(sidebar),
-            )
-            .when(bridge_fits, |panel| panel.child(bridge(palette)));
         let title_bar_buttons = div()
             .id("title-bar-buttons")
             .flex()
@@ -830,7 +688,7 @@ impl Render for Trestle {
                     .flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.tab_list_visible, |body| body.child(sidebar_panel))
+                    .when(self.tab_list_visible, |body| body.child(sidebar))
                     .child(terminal_panes),
             )
     }
