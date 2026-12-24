@@ -402,3 +402,55 @@ fn a_tick_marks_where_three_panes_meet_at_normal_and_retina_resolution() {
         }
     }
 }
+
+#[test]
+fn every_character_is_drawn_at_its_own_column() {
+    let mut drawn = DrawnWindow::open();
+    let changes = "\\033[31mx\\033[32mx".repeat(30);
+    drawn.run(&format!(
+        "printf '{changes}\\033[0;7m \\033[0;34mx\\n\\033[31m\\344\\270\\255\\033[0;7m \\033[0m\\n\\033[31m\\342\\206\\222\\340\\270\\201\\303\\251\\033[0;7m \\033[0m\\n'"
+    ));
+    let [_, red, _, _, blue, ..] = DEFAULT_PALETTE.terminal.standard;
+    let text = DEFAULT_PALETTE.terminal.text;
+    let image = drawn.image();
+
+    for (row, column) in [(0, 60), (1, 2), (2, 3)] {
+        let whole_row = drawn.text_cells(row, 0..70);
+        let cell = drawn.text_cells(row, column..column + 1);
+        let block = image.extent(&whole_row, text).expect("the block is drawn");
+        assert!((block.x - cell.x).abs() <= 0.5, "row {row}: {}", block.x);
+        assert!((block.width - cell.width).abs() <= 0.5, "row {row}");
+    }
+    let last = drawn.text_cells(0, 61..62);
+    let letter = image
+        .extent(&drawn.text_cells(0, 0..70), blue)
+        .expect("the last letter is drawn");
+    assert!(letter.x >= last.x && letter.x + letter.width <= last.x + last.width + 0.5);
+    let wide = drawn.text_cells(1, 0..2);
+    let ink = image
+        .extent(&wide, red)
+        .expect("the wide character is drawn");
+    assert!(ink.width > last.width, "{}", ink.width);
+}
+
+#[test]
+fn the_cursor_covers_the_whole_of_a_wide_character() {
+    let mut drawn = DrawnWindow::open();
+    let session = drawn.focused();
+    drawn.update(|this| {
+        let session = this.focused_session().expect("a pane has the focus");
+        session.send_line("clear; printf '\\033[31m\\344\\270\\255\\033[2D'; cat");
+    });
+    drawn.wait_until(|this| {
+        let at_start = |session: &Session| session.cursor() == Some((0, 0));
+        shows(this, session, "中") && this.sessions.get(session).is_some_and(at_start)
+    });
+    let red = DEFAULT_PALETTE.terminal.standard[1];
+    let first_row = drawn.text_cells(0, 0..10);
+    let wide = drawn.text_cells(0, 0..2);
+    let block = drawn
+        .image()
+        .extent(&first_row, red)
+        .expect("the cursor is drawn");
+    assert!((block.width - wide.width).abs() <= 0.5, "{}", block.width);
+}

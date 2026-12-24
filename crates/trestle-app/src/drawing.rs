@@ -1,13 +1,14 @@
 use std::rc::Rc;
 
 use gpui::{
-    Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, fill, point, prelude::*, px, rgb,
-    size,
+    App, Bounds, Div, PathBuilder, Pixels, Point, Rgba, TextAlign, TextRun, Window, canvas, div,
+    fill, font, point, prelude::*, px, rgb, size,
 };
-use trestle_term::{Direction, Junction, Palette, Track};
+use trestle_term::{Direction, Junction, Palette, Run, TerminalColours, Track, colour_value};
 
 use crate::sound_bars::{BARS_HEIGHT, BARS_WIDTH, SoundBars};
 use crate::system_stats::{HISTORY_LENGTH, History, SystemStats};
+use crate::{FONT_SIZE, LINE_HEIGHT, TERMINAL_FONT};
 
 const TOGGLE_SIZE: f32 = 14.0;
 const CLOSE_SIZE: f32 = 7.0;
@@ -85,6 +86,67 @@ pub fn tick(junction: Junction, cell_width: f32, line_height: f32, palette: &Pal
                 .h(px(height))
                 .bg(rgb(palette.accent))
         }))
+}
+
+pub fn screen(
+    rows: Vec<Vec<Run>>,
+    cursor: Option<(usize, Run)>,
+    cell_width: f32,
+    palette: &'static Palette,
+) -> impl IntoElement {
+    let height = rows.len() as f32 * LINE_HEIGHT;
+    let text: Vec<(usize, Run)> = rows
+        .into_iter()
+        .enumerate()
+        .flat_map(|(row, runs)| runs.into_iter().map(move |run| (row, run)))
+        .collect();
+    let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
+        for layer in [text, cursor.into_iter().collect()] {
+            for (row, run) in &layer {
+                let place = run_area(*row, run, cell_width, area);
+                let background = colour_value(run.style.background, &palette.terminal);
+                window.paint_quad(fill(place, rgb(background)));
+            }
+            for (row, run) in &layer {
+                let origin = run_area(*row, run, cell_width, area).origin;
+                paint_text(run, origin, cell_width, &palette.terminal, window, cx);
+            }
+        }
+    };
+    canvas(|_, _, _| (), paint).w_full().h(px(height))
+}
+
+fn run_area(row: usize, run: &Run, cell_width: f32, screen: Bounds<Pixels>) -> Bounds<Pixels> {
+    let left = px(run.column as f32 * cell_width);
+    let top = px(row as f32 * LINE_HEIGHT);
+    Bounds::new(
+        screen.origin + point(left, top),
+        size(px(run.columns as f32 * cell_width), px(LINE_HEIGHT)),
+    )
+}
+
+fn paint_text(
+    run: &Run,
+    origin: Point<Pixels>,
+    cell_width: f32,
+    colours: &TerminalColours,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let style = TextRun {
+        len: run.text.len(),
+        font: font(TERMINAL_FONT),
+        color: rgb(colour_value(run.style.text, colours)).into(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    let text = run.text.clone().into();
+    let line = window
+        .text_system()
+        .shape_line(text, px(FONT_SIZE), &[style], Some(px(cell_width)));
+    line.paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
+        .expect("draw a run of text");
 }
 
 pub fn bridge(palette: &'static Palette) -> Div {
