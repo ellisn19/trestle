@@ -10,8 +10,6 @@ use objc2_foundation::{NSArray, NSNumber, NSString};
 use objc2_quartz_core::{CAKeyframeAnimation, CALayer, CAMediaTiming, CATransaction};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-use crate::look::track_colour;
-
 pub const BARS_WIDTH: f32 = 16.0;
 pub const BARS_HEIGHT: f32 = 12.0;
 const BAR_WIDTH: f64 = 2.0;
@@ -29,6 +27,7 @@ pub struct SoundBars {
     container: Retained<CALayer>,
     bars: Vec<Retained<CALayer>>,
     playing: Cell<Option<bool>>,
+    colour: Cell<Option<u32>>,
 }
 
 impl SoundBars {
@@ -51,12 +50,13 @@ impl SoundBars {
             container,
             bars,
             playing: Cell::new(None),
+            colour: Cell::new(None),
         }
     }
 
-    pub fn place(&self, playing: bool, bounds: Bounds<Pixels>, window: &Window) {
+    pub fn place(&self, playing: bool, colour: u32, bounds: Bounds<Pixels>, window: &Window) {
         if let Some(root) = root_layer(window) {
-            self.place_in(&root, playing, bounds);
+            self.place_in(&root, playing, colour, bounds);
         }
     }
 
@@ -69,7 +69,7 @@ impl SoundBars {
         }
     }
 
-    fn place_in(&self, root: &CALayer, playing: bool, bounds: Bounds<Pixels>) {
+    fn place_in(&self, root: &CALayer, playing: bool, colour: u32, bounds: Bounds<Pixels>) {
         let left = f64::from(f32::from(bounds.left()));
         let top = f64::from(f32::from(bounds.top()));
         let height = f64::from(BARS_HEIGHT);
@@ -87,19 +87,27 @@ impl SoundBars {
             if self.playing.replace(Some(playing)) != Some(playing) {
                 self.container.setHidden(false);
                 self.stop();
-                self.show_as(playing);
+                if playing {
+                    self.move_bars();
+                }
+            }
+            if self.colour.replace(Some(colour)) != Some(colour) {
+                self.recolour(colour);
             }
         });
     }
 
-    fn show_as(&self, playing: bool) {
-        let colour = layer_colour(track_colour(playing));
+    fn move_bars(&self) {
         let key = NSString::from_str(MOTION);
         for (bar, (duration, heights)) in self.bars.iter().zip(BAR_MOTIONS) {
+            bar.addAnimation_forKey(&motion(duration, heights), Some(&key));
+        }
+    }
+
+    fn recolour(&self, colour: u32) {
+        let colour = layer_colour(colour);
+        for bar in &self.bars {
             bar.setBackgroundColor(Some(&colour));
-            if playing {
-                bar.addAnimation_forKey(&motion(duration, heights), Some(&key));
-            }
         }
     }
 
@@ -158,6 +166,9 @@ mod tests {
     use super::*;
     use gpui::{point, px, size};
 
+    const VIOLET: u32 = 0x6a6f9e;
+    const NORD: u32 = 0x81a1c1;
+
     fn window_layer(height: f64) -> Retained<CALayer> {
         let root = CALayer::new();
         root.setBounds(rect(0.0, 0.0, 800.0, height));
@@ -184,11 +195,11 @@ mod tests {
     fn the_bars_move_only_while_a_track_plays() {
         let (root, bars) = (window_layer(600.0), SoundBars::new());
 
-        bars.place_in(&root, true, title_bar_spot());
+        bars.place_in(&root, true, VIOLET, title_bar_spot());
         assert_eq!(motions(&bars).len(), 5);
         assert!(!bars.container.isHidden());
 
-        bars.place_in(&root, false, title_bar_spot());
+        bars.place_in(&root, false, VIOLET, title_bar_spot());
         assert_eq!(motions(&bars).len(), 0);
         assert!(!bars.container.isHidden());
     }
@@ -196,13 +207,13 @@ mod tests {
     #[test]
     fn hidden_bars_stop_and_move_again_when_shown() {
         let (root, bars) = (window_layer(600.0), SoundBars::new());
-        bars.place_in(&root, true, title_bar_spot());
+        bars.place_in(&root, true, VIOLET, title_bar_spot());
 
         bars.hide();
         assert!(bars.container.isHidden());
         assert_eq!(motions(&bars).len(), 0);
 
-        bars.place_in(&root, true, title_bar_spot());
+        bars.place_in(&root, true, VIOLET, title_bar_spot());
         assert!(!bars.container.isHidden());
         assert_eq!(motions(&bars).len(), 5);
     }
@@ -210,13 +221,31 @@ mod tests {
     #[test]
     fn placing_the_bars_again_does_not_restart_them() {
         let (root, bars) = (window_layer(600.0), SoundBars::new());
-        bars.place_in(&root, true, title_bar_spot());
+        bars.place_in(&root, true, VIOLET, title_bar_spot());
         let started = motions(&bars);
 
-        bars.place_in(&root, true, title_bar_spot());
+        bars.place_in(&root, true, VIOLET, title_bar_spot());
 
         assert_eq!(started.len(), 5);
         assert_eq!(motions(&bars), started);
+    }
+
+    #[test]
+    fn a_new_colour_shows_without_restarting_the_bars() {
+        let (root, bars) = (window_layer(600.0), SoundBars::new());
+        bars.place_in(&root, true, VIOLET, title_bar_spot());
+        let started = motions(&bars);
+
+        bars.place_in(&root, true, NORD, title_bar_spot());
+
+        assert_eq!(motions(&bars), started);
+        for bar in &bars.bars {
+            let colour = bar.backgroundColor().expect("the bar has a colour");
+            assert!(CGColor::equal_to_color(
+                Some(&colour),
+                Some(&layer_colour(NORD))
+            ));
+        }
     }
 
     #[test]
@@ -224,7 +253,7 @@ mod tests {
         let (root, bars) = (window_layer(600.0), SoundBars::new());
         for height in [600.0, 700.0] {
             root.setBounds(rect(0.0, 0.0, 800.0, height));
-            bars.place_in(&root, true, title_bar_spot());
+            bars.place_in(&root, true, VIOLET, title_bar_spot());
             assert_eq!(
                 bars.container.frame(),
                 rect(300.0, height - 20.0, 16.0, 12.0)
@@ -235,7 +264,7 @@ mod tests {
     #[test]
     fn dropped_bars_leave_the_window() {
         let (root, bars) = (window_layer(600.0), SoundBars::new());
-        bars.place_in(&root, true, title_bar_spot());
+        bars.place_in(&root, true, VIOLET, title_bar_spot());
         assert_eq!(unsafe { root.sublayers() }.map_or(0, |all| all.count()), 1);
 
         drop(bars);

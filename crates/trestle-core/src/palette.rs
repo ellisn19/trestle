@@ -249,6 +249,18 @@ impl Palette {
             Status::Finished => self.finished,
         }
     }
+
+    pub fn outline(&self, focused: bool) -> u32 {
+        if focused { self.line } else { self.surface }
+    }
+
+    pub fn tab_bar(&self, focused: bool) -> u32 {
+        if focused { self.accent } else { self.line }
+    }
+
+    pub fn track(&self, playing: bool) -> u32 {
+        if playing { self.label } else { self.line }
+    }
 }
 
 #[cfg(test)]
@@ -361,5 +373,25 @@ mod tests {
         assert_eq!(palette.status(Status::Running), 0x5fa8a0);
         assert_eq!(palette.status(Status::WaitingForInput), 0xf2b04a);
         assert_eq!(palette.status(Status::Finished), 0x6f7390);
+    }
+
+    #[test]
+    fn only_the_focused_pane_has_a_visible_outline() {
+        for palette in &PALETTES {
+            assert_ne!(palette.outline(true), palette.surface, "{}", palette.name);
+            assert_eq!(palette.outline(false), palette.surface, "{}", palette.name);
+        }
+    }
+
+    #[test]
+    fn the_focused_pane_and_a_playing_track_are_brighter() {
+        for palette in &PALETTES {
+            for (bright, dim) in [
+                (palette.tab_bar(true), palette.tab_bar(false)),
+                (palette.track(true), palette.track(false)),
+            ] {
+                assert!(luminance(bright) > luminance(dim), "{}", palette.name);
+            }
+        }
     }
 }
