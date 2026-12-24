@@ -11,7 +11,8 @@ Layers run from cheapest to most expensive. Push a check down to the lowest laye
 3. **PTY integration tests** spawn a real shell in a pseudo-terminal, send commands, and assert on output. They cover the path from PTY bytes to the terminal model.
 4. **CLI tests** run the command-line interface that agents will use to open and control sessions. They start the built binary as a subprocess and check exit codes, stdout, and effects on app state.
 5. **Window tests** run the real `trestle-app` view in GPUI's simulated window, without a display. They send keys, clicks, and resizes, and assert on tabs, panes, focus, and session status.
-6. **Manual visual checks** on macOS for GPUI rendering. The checklist is in this document (below).
+6. **Image tests** draw the real `trestle-app` view to an image, with the Mac's fonts and graphics but without a display, and check colours at known places.
+7. **Manual visual checks** on macOS for GPUI rendering. The checklist is in this document (below).
 
 ## Where tests live
 
@@ -29,7 +30,8 @@ crates/
 - **Integration tests** sit in `crates/<crate>/tests/`. They use only the public API. Conformance and PTY tests go in `crates/trestle-term/tests/`. CLI tests go in `crates/trestle-cli/tests/` and use `env!("CARGO_BIN_EXE_<name>")` to run the built binary.
 - **Fixtures** live in `crates/<crate>/tests/fixtures/`. Conformance inputs are raw byte files (`.bin`) with a matching expected-state file (`.expected.txt` or a Rust table in the test). Fixtures are checked in and never generated at test time. The test that uses a fixture names it after what it covers, so no comment is needed.
 - **Window tests** sit in `mod tests` in `crates/trestle-app/src/main.rs`, because a binary crate has no public API for a `tests/` directory to use. They need GPUI's `test-support` feature, which is a dev-dependency only.
-- **trestle-app** has no pixel tests. Logic that does not need GPUI is pushed down into `trestle-core` or `trestle-term` and tested there.
+- **Image tests** sit in `crates/trestle-app/src/tests/images.rs`, a module inside `mod tests`, so they can use the private view and the test shell.
+- **trestle-app** draws and passes on events. Logic that does not need GPUI is pushed down into `trestle-core` or `trestle-term` and tested there.
 
 ## What runs before a push
 
@@ -37,7 +39,7 @@ Run `scripts/check.sh` on this Mac. It runs, in order:
 
 1. `cargo fmt --all -- --check`
 2. `cargo clippy --workspace --all-targets -- -D warnings`
-3. `cargo test --workspace` (unit, conformance, PTY, CLI, and window tests)
+3. `cargo test --workspace` (unit, conformance, PTY, CLI, window, and image tests)
 
 Warnings fail the build. A test that is skipped or marked `#[ignore]` gives its reason in the attribute, for example `#[ignore = "needs a display"]`.
 
@@ -58,11 +60,28 @@ PTY tests are the most likely source of flakiness, so they follow these rules:
 
 ## What window tests cannot show
 
-- **Pixels.** The simulated window uses placeholder fonts and draws nothing, so colours, glyphs, and the cursor block still need the manual checks.
+- **Pixels.** The simulated window uses placeholder fonts and draws nothing. The image tests below cover some of this.
 - **Quitting.** The simulated platform ignores a quit request. Tests show that sessions end on shutdown and that Cmd+Q asks the app to quit, not that the app exits.
 - **Real mouse and keyboard delivery.** Events are handed straight to GPUI, so macOS focus and shortcut handling are not covered.
 
 Window tests start an interactive `/bin/sh` with a cleared environment and a fixed prompt, because they type into it. That prompt is their ready marker. The simulated clock only moves when a test advances it, so tests advance it in a loop with a deadline while they wait for the shell.
+
+## What image tests cover
+
+Image tests open the view with a real `/bin/sh`, draw it, and read colours from the result. They need no display, but they need a Mac with Metal.
+
+- Plain, coloured, inverse, and selected text and the cursor, in every palette.
+- The focused pane's outline and the selected tab's bar, in every palette.
+- The mark for each status, on the tab and in the sidebar, in the default palette.
+- The tick where three panes meet, at normal and Retina resolution.
+
+Follow these rules when adding one:
+
+- **Known places.** Check a colour at a point, or look for it in a small area. Never compare a whole image with a stored one, because it would change with macOS and its fonts.
+- **Palette colours.** Name the palette's colour in the test. Do not ask the app which colour it uses.
+- **See it fail.** The app often draws the thing already, so break it for a moment and check that the test fails.
+
+These still need the manual checks: the shapes of letters and icons, the bridge, the CPU and memory display, the moving Spotify bars, wide characters, and how the whole window looks.
 
 ## vttest (manual)
 
@@ -309,5 +328,5 @@ Run by hand after changes to the title bar or its buttons. Scripted mouse events
 
 ## Not tested yet
 
-- **GPU rendering pixels.** Pixel snapshots are brittle across macOS versions and GPU drivers, and CI runners have no reliable display. The visual checklist covers this for now. Revisit if rendering regressions slip through.
+- **Whole pictures.** Stored pictures break with each macOS version and font change. The image tests check colours at known places, and the visual checklist covers the rest.
 - **Performance.** There are no latency or throughput targets yet, so there is nothing to assert. Add benchmarks once the app has a target, such as input-to-glyph latency or output throughput with several busy sessions.

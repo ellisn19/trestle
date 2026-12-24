@@ -1847,6 +1847,7 @@ dependencies = [
  "gpui_platform_macos",
  "gpui_platform_web",
  "gpui_platform_windows",
+ "gpui_renderer_wgpu",
 ]
 
 [[package]]
@@ -2058,6 +2059,7 @@ dependencies = [
  "find-msvc-tools",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "log",
  "parking_lot",
@@ -2076,6 +2078,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",
@@ -5192,10 +5195,11 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trestle-app"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "gpui_platform_apple",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
@@ -5209,18 +5213,18 @@ dependencies = [
 
 [[package]]
 name = "trestle-cli"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "trestle-core",
 ]
 
 [[package]]
 name = "trestle-core"
-version = "0.14.1"
+version = "0.14.2"
 
 [[package]]
 name = "trestle-term"
-version = "0.14.1"
+version = "0.14.2"
 dependencies = [
  "alacritty_terminal",
  "libc",

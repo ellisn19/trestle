@@ -1471,6 +1471,8 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    mod images;
+
     use super::*;
     use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext};
     use std::cell::Cell;
