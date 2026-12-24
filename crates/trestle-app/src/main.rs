@@ -28,8 +28,8 @@ use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
-    ControlServer, DEFAULT_PALETTE, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap,
-    PaneTree, Pending, Rect, Reply, Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId,
+    ControlServer, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree, Pending,
+    Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, Session, SessionConfig, SessionId,
     SessionList, SessionSummary, Split, Status, Track, close_sessions, colour_value, command_shell,
     default_name, grid_size, junctions, key_bytes, rows_leave_room, runs, socket_path,
 };
@@ -320,6 +320,7 @@ struct Trestle {
     track: Option<Track>,
     sound_bars: Rc<SoundBars>,
     palette: &'static Palette,
+    saved_palette: SavedPalette,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     closing: Vec<JoinHandle<()>>,
@@ -338,6 +339,7 @@ impl Trestle {
         start_session: fn(SessionConfig) -> io::Result<Session>,
         requests: Receiver<Pending>,
         tracks: Receiver<Option<Track>>,
+        saved_palette: SavedPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -408,7 +410,8 @@ impl Trestle {
             tracks,
             track: None,
             sound_bars: Rc::new(SoundBars::new()),
-            palette: DEFAULT_PALETTE,
+            palette: saved_palette.read(),
+            saved_palette,
             sessions,
             tabs,
             closing: Vec::new(),
@@ -584,7 +587,12 @@ impl Trestle {
             return Reply::Error(format!("no palette named '{name}'. Choose from: {names}"));
         };
         self.palette = palette;
-        Reply::Done
+        match self.saved_palette.save(palette) {
+            Ok(()) => Reply::Done,
+            Err(error) => Reply::Error(format!(
+                "the window now uses {name}, but the choice was not saved: {error}"
+            )),
+        }
     }
 
     fn summaries(&self) -> Vec<SessionSummary> {
@@ -1305,6 +1313,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let saved_palette = SavedPalette::beside(&socket);
     application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -1327,7 +1336,11 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Trestle::new(Session::spawn, requests, tracks, window, cx)),
+            |window, cx| {
+                cx.new(|cx| {
+                    Trestle::new(Session::spawn, requests, tracks, saved_palette, window, cx)
+                })
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -1472,15 +1485,35 @@ mod tests {
         open_window_playing(cx, start_session, requests, mpsc::channel().1)
     }
 
+    fn open_window_saving_in<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &TestSocketDir,
+    ) -> (Entity<Trestle>, &'a mut VisualTestContext) {
+        let saved_palette = SavedPalette::beside(&dir.socket());
+        let (requests, tracks) = (mpsc::channel().1, mpsc::channel().1);
+        open_test_window(cx, start_test_shell, requests, tracks, saved_palette)
+    }
+
     fn open_window_playing(
         cx: &mut TestAppContext,
         start_session: fn(SessionConfig) -> io::Result<Session>,
         requests: Receiver<Pending>,
         tracks: Receiver<Option<Track>>,
     ) -> (Entity<Trestle>, &mut VisualTestContext) {
+        let nowhere = SavedPalette::beside(Path::new("/dev/null/trestle.sock"));
+        open_test_window(cx, start_session, requests, tracks, nowhere)
+    }
+
+    fn open_test_window(
+        cx: &mut TestAppContext,
+        start_session: fn(SessionConfig) -> io::Result<Session>,
+        requests: Receiver<Pending>,
+        tracks: Receiver<Option<Track>>,
+        saved_palette: SavedPalette,
+    ) -> (Entity<Trestle>, &mut VisualTestContext) {
         cx.update(bind_keys);
         let (view, cx) = cx.add_window_view(|window, cx| {
-            Trestle::new(start_session, requests, tracks, window, cx)
+            Trestle::new(start_session, requests, tracks, saved_palette, window, cx)
         });
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.run_until_parked();
@@ -2877,7 +2910,8 @@ mod tests {
 
     #[gpui::test]
     fn choosing_a_palette_changes_the_window_and_the_list(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
+        let dir = TestSocketDir::with_folder();
+        let (view, cx) = open_window_saving_in(cx, &dir);
         for current in ["violet", "nord"] {
             assert_eq!(choose_palette(&view, cx, Some(current)), Reply::Done);
             assert_eq!(current_palette(&view, cx), current);
@@ -2893,7 +2927,8 @@ mod tests {
 
     #[gpui::test]
     fn an_unknown_palette_changes_nothing_and_the_error_lists_the_names(cx: &mut TestAppContext) {
-        let (view, cx) = open_window(cx);
+        let dir = TestSocketDir::with_folder();
+        let (view, cx) = open_window_saving_in(cx, &dir);
         choose_palette(&view, cx, Some("nord"));
 
         let Reply::Error(message) = choose_palette(&view, cx, Some("pink")) else {
@@ -2904,6 +2939,32 @@ mod tests {
         for palette in &PALETTES {
             assert!(message.contains(palette.name), "{message}");
         }
+        assert_eq!(current_palette(&view, cx), "nord");
+        assert_eq!(SavedPalette::beside(&dir.socket()).read().name, "nord");
+    }
+
+    #[gpui::test]
+    fn a_new_window_opens_in_the_palette_that_was_last_chosen(cx: &mut TestAppContext) {
+        let dir = TestSocketDir::with_folder();
+        let (view, window) = open_window_saving_in(cx, &dir);
+        assert_eq!(current_palette(&view, window), "violet");
+        choose_palette(&view, window, Some("gruvbox"));
+
+        let (view, window) = open_window_saving_in(cx, &dir);
+
+        assert_eq!(current_palette(&view, window), "gruvbox");
+    }
+
+    #[gpui::test]
+    fn a_choice_that_cannot_be_saved_still_changes_the_window(cx: &mut TestAppContext) {
+        let dir = TestSocketDir::new();
+        let (view, cx) = open_window_saving_in(cx, &dir);
+
+        let Reply::Error(message) = choose_palette(&view, cx, Some("nord")) else {
+            panic!("expected an error");
+        };
+
+        assert!(message.contains("not saved"), "{message}");
         assert_eq!(current_palette(&view, cx), "nord");
     }
 
@@ -3144,6 +3205,12 @@ mod tests {
             ));
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
+        }
+
+        fn with_folder() -> Self {
+            let dir = Self::new();
+            fs::create_dir_all(&dir.0).expect("create the test folder");
+            dir
         }
 
         fn socket(&self) -> PathBuf {
