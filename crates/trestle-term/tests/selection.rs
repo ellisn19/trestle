@@ -249,6 +249,26 @@ fn only_selected_cells_are_highlighted() {
 }
 
 #[test]
+fn a_wide_character_selected_by_its_second_half_is_highlighted() {
+    let mut session = session(40, "printf 'a\\344\\270\\255b READY'; cat");
+    wait_for(&session, "READY");
+    select(
+        &mut session,
+        left(0, 2),
+        right(0, 2),
+        SelectionUnit::Character,
+    );
+
+    assert_eq!(selected(&session).as_deref(), Some("中"));
+    let row = &session.rows(DEFAULT_PALETTE)[0];
+    let highlighted = [0, 1, 3].map(|column: usize| {
+        let background = row[column].style.background;
+        colour_value(background, &DEFAULT_PALETTE.terminal) == DEFAULT_PALETTE.selection
+    });
+    assert_eq!(highlighted, [false, true, false]);
+}
+
+#[test]
 fn selected_text_keeps_its_style() {
     let mut session = session(40, "printf '\\033[1;3;4mab\\033[0m READY'; cat");
     wait_for(&session, "READY");

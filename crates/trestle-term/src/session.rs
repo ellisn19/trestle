@@ -406,7 +406,12 @@ impl Session {
                     .map(|column| {
                         let point = Point::new(visible_line(&term, line), Column(column));
                         let mut cell = drawn_cell(&grid[point]);
-                        if selection.is_some_and(|range| range.contains(point)) {
+                        let second_half = Point::new(point.line, point.column + 1);
+                        let selected = selection.is_some_and(|range| {
+                            range.contains(point)
+                                || cell.columns == 2 && range.contains(second_half)
+                        });
+                        if selected {
                             cell.style.text = selected_colour(grid[point].fg, palette);
                             cell.style.background = highlight;
                         }

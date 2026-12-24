@@ -161,7 +161,7 @@ fn paint_text(
         .text_system()
         .shape_line(text, px(FONT_SIZE), &[style], None);
     line.paint(origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
-        .expect("draw a run of text");
+        .ok();
 }
 
 pub fn bridge(palette: &'static Palette) -> Div {
