@@ -20,7 +20,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
-use alacritty_terminal::vte::ansi::Color;
+use alacritty_terminal::vte::ansi::{Color, Rgb};
 
 use crate::selection::{CellPoint, SelectionUnit, selected_text};
 
@@ -345,15 +345,27 @@ impl Session {
         (cell.c, fg, bg)
     }
 
-    pub fn rows(&self) -> Vec<Vec<(char, Color, Color)>> {
+    pub fn rows(&self, highlight: u32) -> Vec<Vec<(char, Color, Color)>> {
         let term = self.term.lock();
         let grid = term.grid();
+        let selection = term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&*term));
+        let [_, r, g, b] = highlight.to_be_bytes();
+        let highlight = Color::Spec(Rgb { r, g, b });
         (0..term.screen_lines())
             .map(|line| {
                 (0..term.columns())
                     .map(|column| {
-                        let cell = &grid[visible_line(&term, line)][Column(column)];
-                        let (fg, bg) = colours(cell);
+                        let point = Point::new(visible_line(&term, line), Column(column));
+                        let cell = &grid[point];
+                        let selected = selection.is_some_and(|range| range.contains(point));
+                        let (fg, bg) = if selected {
+                            (cell.fg, highlight)
+                        } else {
+                            colours(cell)
+                        };
                         (cell.c, fg, bg)
                     })
                     .collect()

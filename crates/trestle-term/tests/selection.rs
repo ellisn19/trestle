@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use trestle_term::{CellPoint, SelectionUnit, Session, SessionConfig, Shell};
+use trestle_term::{
+    CellPoint, Color, DEFAULT_PALETTE, NamedColor, SelectionUnit, Session, SessionConfig, Shell,
+    colour_value,
+};
 
 const ROWS: usize = 6;
 
@@ -215,4 +218,34 @@ fn a_selection_ends_when_its_text_is_overwritten() {
     assert_eq!(selected(&session), None);
     session.extend_selection(right(0, 8));
     assert_eq!(selected(&session), None);
+}
+
+#[test]
+fn only_selected_cells_are_highlighted_and_inverse_text_keeps_its_own_colour() {
+    let script = "printf 'ab\\033[31mcd\\033[7mef\\033[0mgh READY'; cat";
+    let mut session = session(40, script);
+    wait_for(&session, "READY");
+    let highlight = 0x123456;
+    let before = session.rows(highlight);
+
+    select(
+        &mut session,
+        left(0, 1),
+        right(0, 5),
+        SelectionUnit::Character,
+    );
+
+    let after = session.rows(highlight);
+    let selected = &after[0][1..=5];
+    for (character, _, background) in selected {
+        let background = colour_value(*background, &DEFAULT_PALETTE.terminal);
+        assert_eq!(background, highlight, "{character}");
+    }
+    let text: Vec<Color> = selected.iter().map(|(_, text, _)| *text).collect();
+    let red = Color::Named(NamedColor::Red);
+    let default = Color::Named(NamedColor::Foreground);
+    assert_eq!(text, [default, red, red, red, red]);
+    assert_eq!(after[0][0], before[0][0]);
+    assert_eq!(after[0][6..], before[0][6..]);
+    assert_eq!(after[1..], before[1..]);
 }
