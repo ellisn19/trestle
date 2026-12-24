@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use gpui::{
     Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, fill, point, prelude::*, px, rgb,
     size,
@@ -5,6 +7,7 @@ use gpui::{
 use trestle_term::{Direction, Junction, Track};
 
 use crate::look;
+use crate::sound_bars::{BARS_HEIGHT, BARS_WIDTH, SoundBars};
 use crate::system_stats::{HISTORY_LENGTH, History, SystemStats};
 
 const TOGGLE_SIZE: f32 = 14.0;
@@ -185,14 +188,25 @@ pub fn stats_view(stats: &SystemStats) -> Div {
         .child(percentage(memory))
 }
 
-pub fn track_view(track: &Track, max_width: f32) -> Div {
+pub fn track_view(track: &Track, max_width: f32, bars: Rc<SoundBars>) -> Div {
+    let playing = track.playing;
     div()
         .debug_selector(|| "track".into())
         .flex()
         .items_center()
+        .gap_2()
         .max_w(px(max_width))
         .text_size(px(10.))
-        .text_color(rgb(look::track_colour(track.playing)))
+        .text_color(rgb(look::track_colour(playing)))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| bars.place(playing, bounds, window),
+            )
+            .flex_shrink_0()
+            .w(px(BARS_WIDTH))
+            .h(px(BARS_HEIGHT)),
+        )
         .child(div().min_w_0().truncate().child(track.text.clone()))
 }
 

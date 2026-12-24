@@ -1,5 +1,6 @@
 mod drawing;
 mod look;
+mod sound_bars;
 mod spotify;
 mod system_stats;
 mod window_drag;
@@ -7,6 +8,7 @@ mod window_drag;
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -24,6 +26,7 @@ use gpui::{
 };
 use gpui_platform::application;
 use look::{bar_colour, outline_colour, status_colour};
+use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
@@ -305,6 +308,7 @@ struct Trestle {
     requests: Receiver<Pending>,
     tracks: Receiver<Option<Track>>,
     track: Option<Track>,
+    sound_bars: Rc<SoundBars>,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     closing: Vec<JoinHandle<()>>,
@@ -392,6 +396,7 @@ impl Trestle {
             requests,
             tracks,
             track: None,
+            sound_bars: Rc::new(SoundBars::new()),
             sessions,
             tabs,
             closing: Vec::new(),
@@ -1064,7 +1069,13 @@ impl Render for Trestle {
             .track
             .as_ref()
             .filter(|_| track_room >= TRACK_MIN_WIDTH)
-            .map(|track| track_view(track, track_room.min(TRACK_MAX_WIDTH)));
+            .map(|track| {
+                let max_width = track_room.min(TRACK_MAX_WIDTH);
+                track_view(track, max_width, Rc::clone(&self.sound_bars))
+            });
+        if track.is_none() {
+            self.sound_bars.hide();
+        }
         let toolbar = div()
             .flex()
             .items_center()
@@ -1301,7 +1312,6 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::process::Command;
-    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread;
