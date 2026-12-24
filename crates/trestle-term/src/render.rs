@@ -1,3 +1,5 @@
+use std::iter;
+
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 use trestle_core::TerminalColours;
 
@@ -43,24 +45,64 @@ pub fn grid_size(width: f32, height: f32, cell_width: f32, cell_height: f32) -> 
     (columns, lines)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub text: Color,
+    pub background: Color,
+    pub bold: bool,
+    pub italic: bool,
+    pub underlined: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Cell {
+    pub character: char,
+    pub marks: Vec<char>,
+    pub columns: usize,
+    pub style: Style,
+}
+
+impl Cell {
+    fn joins_others(&self) -> bool {
+        let fits_one_column = matches!(self.character, ' '..='~' | '\u{2500}'..='\u{259f}');
+        fits_one_column && self.marks.is_empty()
+    }
+
+    pub fn at(self, column: usize) -> Run {
+        Run {
+            text: iter::once(self.character).chain(self.marks).collect(),
+            column,
+            columns: self.columns.max(1),
+            style: self.style,
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub struct Run {
     pub text: String,
-    pub fg: Color,
-    pub bg: Color,
+    pub column: usize,
+    pub columns: usize,
+    pub style: Style,
 }
 
-pub fn runs(cells: impl IntoIterator<Item = (char, Color, Color)>) -> Vec<Run> {
+pub fn runs(cells: impl IntoIterator<Item = Cell>) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
-    for (character, fg, bg) in cells {
-        match runs.last_mut() {
-            Some(run) if run.fg == fg && run.bg == bg => run.text.push(character),
-            _ => runs.push(Run {
-                text: character.to_string(),
-                fg,
-                bg,
-            }),
+    let mut last_joins = false;
+    for (column, cell) in cells.into_iter().enumerate() {
+        let last_end = runs.last().map_or(0, |run| run.column + run.columns);
+        if cell.columns == 0 && column < last_end {
+            continue;
         }
+        let joins = cell.joins_others();
+        match runs.last_mut() {
+            Some(run) if joins && last_joins && run.style == cell.style => {
+                run.text.push(cell.character);
+                run.columns += 1;
+            }
+            _ => runs.push(cell.at(column)),
+        }
+        last_joins = joins;
     }
     runs
 }
@@ -71,47 +113,101 @@ mod tests {
     use alacritty_terminal::vte::ansi::Rgb;
     use trestle_core::{PALETTES, Palette};
 
+    const PLAIN: Style = Style {
+        text: Color::Named(NamedColor::Foreground),
+        background: Color::Named(NamedColor::Background),
+        bold: false,
+        italic: false,
+        underlined: false,
+    };
+
+    fn cell(character: char, style: Style) -> Cell {
+        Cell {
+            character,
+            marks: Vec::new(),
+            columns: 1,
+            style,
+        }
+    }
+
+    fn places(runs: &[Run]) -> Vec<(&str, usize, usize)> {
+        runs.iter()
+            .map(|run| (run.text.as_str(), run.column, run.columns))
+            .collect()
+    }
+
     #[test]
-    fn adjacent_cells_with_the_same_colours_form_one_run() {
+    fn adjacent_cells_with_the_same_style_form_one_run() {
         let red = Color::Named(NamedColor::Red);
-        let plain = Color::Named(NamedColor::Foreground);
-        let background = Color::Named(NamedColor::Background);
+        let changes = [
+            Style { text: red, ..PLAIN },
+            Style {
+                background: red,
+                ..PLAIN
+            },
+            Style {
+                bold: true,
+                ..PLAIN
+            },
+            Style {
+                italic: true,
+                ..PLAIN
+            },
+            Style {
+                underlined: true,
+                ..PLAIN
+            },
+        ];
+        for style in changes {
+            let styled = runs([
+                cell('a', PLAIN),
+                cell('b', PLAIN),
+                cell('c', style),
+                cell('d', style),
+                cell('e', PLAIN),
+            ]);
+            assert_eq!(places(&styled), [("ab", 0, 2), ("cd", 2, 2), ("e", 4, 1)]);
+            assert_eq!(styled[1].style, style);
+        }
+    }
+
+    #[test]
+    fn a_character_that_may_not_fit_one_column_is_a_run_of_its_own() {
+        let mut wide = cell('中', PLAIN);
+        wide.columns = 2;
+        let mut second_half = cell(' ', PLAIN);
+        second_half.columns = 0;
+        let mut marked = cell('e', PLAIN);
+        marked.marks = vec!['\u{301}'];
         let styled = runs([
-            ('a', red, background),
-            ('b', red, background),
-            ('c', plain, background),
-            ('d', plain, background),
-            ('e', red, background),
+            cell('a', PLAIN),
+            wide,
+            second_half,
+            cell('─', PLAIN),
+            cell('b', PLAIN),
+            marked,
+            cell('→', PLAIN),
+            cell('c', PLAIN),
         ]);
         assert_eq!(
-            styled,
-            vec![
-                Run {
-                    text: "ab".to_owned(),
-                    fg: red,
-                    bg: background,
-                },
-                Run {
-                    text: "cd".to_owned(),
-                    fg: plain,
-                    bg: background,
-                },
-                Run {
-                    text: "e".to_owned(),
-                    fg: red,
-                    bg: background,
-                },
+            places(&styled),
+            [
+                ("a", 0, 1),
+                ("中", 1, 2),
+                ("─b", 3, 2),
+                ("e\u{301}", 5, 1),
+                ("→", 6, 1),
+                ("c", 7, 1),
             ]
         );
     }
 
     #[test]
-    fn cells_with_different_backgrounds_form_separate_runs() {
-        let plain = Color::Named(NamedColor::Foreground);
-        let background = Color::Named(NamedColor::Background);
-        let highlighted = Color::Named(NamedColor::Red);
-        let styled = runs([('a', plain, background), ('b', plain, highlighted)]);
-        assert_eq!(styled.len(), 2);
+    fn half_of_a_broken_wide_character_is_drawn_as_a_blank() {
+        let mut second_half = cell(' ', PLAIN);
+        second_half.columns = 0;
+        let styled = runs([second_half, cell('b', PLAIN)]);
+        assert_eq!(places(&styled), [(" b", 0, 2)]);
     }
 
     fn values_in(palette: &str, colours: &[Color]) -> Vec<u32> {

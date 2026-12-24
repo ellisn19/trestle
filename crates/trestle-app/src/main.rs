@@ -1050,16 +1050,16 @@ impl Render for Trestle {
             let cursor_cell = if focused {
                 self.sessions.get(session_id).and_then(|session| {
                     session.cursor().map(|(row, column)| {
-                        let (character, fg, bg) = session.cell(row, column);
+                        let cell = session.cell(row, column);
                         div()
                             .absolute()
                             .left(px(column as f32 * cell_width))
                             .top(px(row as f32 * LINE_HEIGHT))
                             .w(px(cell_width))
                             .h(px(LINE_HEIGHT))
-                            .bg(rgb(colour_value(fg, &palette.terminal)))
-                            .text_color(rgb(colour_value(bg, &palette.terminal)))
-                            .child(character.to_string())
+                            .bg(rgb(colour_value(cell.style.text, &palette.terminal)))
+                            .text_color(rgb(colour_value(cell.style.background, &palette.terminal)))
+                            .child(cell.character.to_string())
                     })
                 })
             } else {
@@ -1071,8 +1071,8 @@ impl Render for Trestle {
                     .whitespace_nowrap()
                     .children(runs(row).into_iter().map(|run| {
                         div()
-                            .text_color(rgb(colour_value(run.fg, &palette.terminal)))
-                            .bg(rgb(colour_value(run.bg, &palette.terminal)))
+                            .text_color(rgb(colour_value(run.style.text, &palette.terminal)))
+                            .bg(rgb(colour_value(run.style.background, &palette.terminal)))
                             .child(run.text)
                     }))
             });
