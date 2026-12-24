@@ -266,7 +266,7 @@ impl Session {
     }
 
     fn drop_changed_selection(&mut self) {
-        if self.selected.is_some() && self.selected_text() != self.selected {
+        if self.selected_text() != self.selected {
             self.clear_selection();
         }
     }

@@ -50,13 +50,13 @@ fn arrow(final_byte: u8, application_cursor: bool) -> Vec<u8> {
     vec![0x1b, introducer, final_byte]
 }
 
-const ESCAPE: char = '\x1b';
-const CTRL_C: char = '\x03';
-const EIGHT_BIT_CSI: char = '\u{9b}';
+fn cannot_be_in_marked_paste(character: char) -> bool {
+    character.is_control() && !matches!(character, '\t' | '\n' | '\r')
+}
 
 pub(crate) fn paste_bytes(text: &str, marked: bool) -> Vec<u8> {
     let paste = if marked {
-        let text = text.replace([ESCAPE, CTRL_C, EIGHT_BIT_CSI], "");
+        let text = text.replace(cannot_be_in_marked_paste, "");
         format!("\x1b[200~{text}\x1b[201~")
     } else {
         text.replace("\r\n", "\r").replace('\n', "\r")
@@ -70,10 +70,10 @@ mod tests {
 
     #[test]
     fn a_marked_paste_keeps_its_line_endings_and_cannot_be_ended_early() {
-        let text = "one\r\ntwo\n\x1b[201~\u{9b}201~\x03three";
+        let text = "one\r\n\ttwo\n\x1b[201~\u{9b}201~\x03\x04\x1a\x1c\x7fthree";
         assert_eq!(
             paste_bytes(text, true),
-            b"\x1b[200~one\r\ntwo\n[201~201~three\x1b[201~"
+            b"\x1b[200~one\r\n\ttwo\n[201~201~three\x1b[201~"
         );
     }
 

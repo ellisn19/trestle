@@ -267,3 +267,18 @@ fn selected_text_can_be_read_in_every_standard_colour_and_palette() {
         }
     }
 }
+
+#[test]
+fn a_selection_of_blank_cells_ends_when_output_fills_them() {
+    let script = "printf READY; read go; printf '\\033[3;1HFILLED'; cat";
+    let mut session = session(40, script);
+    wait_for(&session, "READY");
+    session.start_selection(left(2, 3), SelectionUnit::Line);
+    assert_eq!(selected(&session), None);
+
+    session.send_input(b"\n");
+    wait_for(&session, "FILLED");
+    session.refresh_status(true);
+
+    assert_eq!(selected(&session), None);
+}
