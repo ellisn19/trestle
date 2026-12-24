@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-The `trestle` command lets an agent list, open, send text to, and close sessions while the app is running (SPEC-cli.md). The command and the app are separate processes. They need a transport that carries replies, a way to make sure only one app owns it, and a way for a program running in a session to name that session to the command.
+The `trestle` command lets an agent list, open, send text to, and close sessions while the app is running. The command and the app are separate processes. They need a transport that carries replies, a way to make sure only one app owns it, and a way for a program running in a session to name that session to the command.
 
 ## Decision
 

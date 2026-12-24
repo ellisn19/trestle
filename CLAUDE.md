@@ -2,8 +2,6 @@
 
 Trestle is a native macOS app that runs several terminal sessions in one window, so coding agents can be run, watched, and steered side by side. It is written in Rust, using alacritty_terminal for terminal emulation and PTY handling and GPUI for the UI.
 
-Scope for the first release (v0.1.0) is in SPEC.md. Check it before adding a feature, and do not build anything listed under its out-of-scope section.
-
 ## Current state
 
 - The app runs shell sessions in one window. The sidebar lists vertical tabs. Each vertical tab holds one or more split panes, each pane has its own row of horizontal tabs, and each horizontal tab is one session. The sidebar shows a small map of each vertical tab's panes, with the most urgent status in each pane. Each horizontal tab shows its session ID and status. The title bar shows the track playing in Spotify and CPU and memory use for the whole Mac, and a drawing of a bridge with the version sits at the bottom of the sidebar. Each hides when there is no room. Text is selected with the mouse, copied with Cmd+C, and pasted with Cmd+V, and an Edit menu has both (see docs/decisions/0009-select-copy-and-paste-text.md). The `trestle` command lists, opens, sends to, and closes sessions. `trestle palette` changes the window's colours, and the choice is kept (see docs/decisions/0008-choose-a-colour-palette-from-the-command-line.md).
@@ -38,8 +36,6 @@ There is no CI. Warnings fail the build, so fix clippy warnings rather than addi
 ## Versioning
 
 Every crate inherits its `version` from `[workspace.package]` in the root Cargo.toml. Change the version in that one place only. Do not set a version in a crate's own Cargo.toml.
-
-The v0.1.0 name in SPEC.md is the scope name for the first release. It is not a separate version to track.
 
 ## Conventions
 
