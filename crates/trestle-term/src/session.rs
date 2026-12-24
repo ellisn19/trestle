@@ -14,12 +14,15 @@ use trestle_core::{Observation, Status, StatusTracker};
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::selection::Selection;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::Color;
+
+use crate::selection::{CellPoint, SelectionUnit, selected_text};
 
 const LINES: usize = 24;
 const COLUMNS: usize = 80;
@@ -122,6 +125,12 @@ fn visible_line(term: &Term<Events>, line: usize) -> Line {
     Line(line as i32 - term.grid().display_offset() as i32)
 }
 
+fn grid_point(term: &Term<Events>, at: CellPoint) -> Point {
+    let row = at.row.min(term.screen_lines() - 1);
+    let column = at.column.min(term.columns() - 1);
+    Point::new(visible_line(term, row), Column(column))
+}
+
 fn cursor_row(line: i32, display_offset: usize, screen_lines: usize) -> Option<usize> {
     let row = i64::from(line) + display_offset as i64;
     usize::try_from(row).ok().filter(|row| *row < screen_lines)
@@ -136,6 +145,7 @@ pub struct Session {
     master: Option<File>,
     pty_fd: RawFd,
     status: StatusTracker,
+    selected: Option<String>,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
     cleanup: Option<JoinHandle<()>>,
 }
@@ -189,6 +199,7 @@ impl Session {
             master: Some(master),
             pty_fd,
             status: StatusTracker::new(Instant::now()),
+            selected: None,
             reader: Some(reader),
             cleanup: None,
         })
@@ -216,6 +227,37 @@ impl Session {
         self.term.lock().scroll_display(Scroll::Delta(lines));
     }
 
+    pub fn start_selection(&mut self, at: CellPoint, unit: SelectionUnit) {
+        let mut term = self.term.lock();
+        let point = grid_point(&term, at);
+        term.selection = Some(Selection::new(unit.kind(), point, at.side()));
+        self.selected = selected_text(&term);
+    }
+
+    pub fn extend_selection(&mut self, to: CellPoint) {
+        let mut term = self.term.lock();
+        let point = grid_point(&term, to);
+        if let Some(selection) = &mut term.selection {
+            selection.update(point, to.side());
+            self.selected = selected_text(&term);
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.term.lock().selection = None;
+        self.selected = None;
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        selected_text(&self.term.lock())
+    }
+
+    fn drop_changed_selection(&mut self) {
+        if self.selected.is_some() && self.selected_text() != self.selected {
+            self.clear_selection();
+        }
+    }
+
     pub fn take_output(&self) -> bool {
         self.events.output.swap(false, Ordering::AcqRel)
     }
@@ -229,6 +271,9 @@ impl Session {
     }
 
     pub fn refresh_status(&mut self, output: bool) -> bool {
+        if output {
+            self.drop_changed_selection();
+        }
         let observation = Observation {
             exited: self.has_exited(),
             output,
