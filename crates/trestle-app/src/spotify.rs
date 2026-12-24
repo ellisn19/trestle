@@ -49,7 +49,7 @@ fn track_in(notification: &NSNotification) -> Option<Track> {
     let text = |key: &str| {
         info.objectForKey(&NSString::from_str(key))
             .and_then(|value| value.downcast::<NSString>().ok())
-            .map(|text| text.to_string())
+            .map(|text| with_broken_characters_replaced(&text))
             .unwrap_or_default()
     };
     Track::new(&text("Player State"), &text("Name"), &text("Artist"))
@@ -61,7 +61,15 @@ fn quit_application(notification: &NSNotification) -> Option<String> {
         .objectForKey(unsafe { NSWorkspaceApplicationKey })?
         .downcast::<NSRunningApplication>()
         .ok()?;
-    Some(application.bundleIdentifier()?.to_string())
+    let bundle_id = application.bundleIdentifier()?;
+    Some(with_broken_characters_replaced(&bundle_id))
+}
+
+fn with_broken_characters_replaced(text: &NSString) -> String {
+    let units: Vec<u16> = (0..text.length())
+        .map(|index| text.characterAtIndex(index))
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 pub struct SpotifyListener {
@@ -111,6 +119,7 @@ mod tests {
     use super::*;
     use objc2::runtime::AnyObject;
     use objc2_foundation::NSDictionary;
+    use std::ptr::NonNull;
     use std::sync::mpsc::{Receiver, channel};
 
     fn notification(entries: &[(&NSString, &AnyObject)]) -> Retained<NSNotification> {
@@ -171,6 +180,33 @@ mod tests {
         );
 
         assert_eq!(tracks.try_iter().collect::<Vec<_>>(), [None, None]);
+    }
+
+    #[test]
+    fn a_name_cut_inside_an_emoji_still_shows() {
+        let (observer, tracks) = observer();
+        let text = NSString::from_str;
+        let units: [u16; 3] = [0x41, 0xD83D, 0x42];
+        let cut = unsafe {
+            NSString::initWithCharacters_length(
+                NSString::alloc(),
+                NonNull::from(&units).cast(),
+                units.len(),
+            )
+        };
+
+        playback_changed(
+            &observer,
+            &notification(&[
+                (&text("Player State"), &text("Playing")),
+                (&text("Name"), &cut),
+            ]),
+        );
+
+        assert_eq!(
+            tracks.try_recv(),
+            Ok(Track::new("Playing", "A\u{FFFD}B", ""))
+        );
     }
 
     #[test]
