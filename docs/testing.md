@@ -119,9 +119,9 @@ Run this by hand before v0.1.0 ships, and after changes to the window, PTY, or r
 5. Close the window. Expect the window to close and no `trestle-app` process left running (`pgrep -fl trestle-app`).
 6. Type `seq 1 200` and press Enter. Scroll up with the mouse wheel or trackpad. Expect older numbers to appear. Type a key and expect the view to jump back to the bottom.
 
-**Result (2026-12-19, commit ce92c8a):** passed for `top`. In a small and a large window, `top` redrew to the new width. Shrinking the window left the shell's earlier output cut off until a program redrew it; this is a known limitation, not a failure. The first `stty size` read `33 94`, not `33 100`; the cause is not yet known. After shrinking, `stty size` read `28 76`. The larger size was not recorded.
+**Result (2026-12-19, commit e40a5b9):** passed for `top`. In a small and a large window, `top` redrew to the new width. Shrinking the window left the shell's earlier output cut off until a program redrew it; this is a known limitation, not a failure. The first `stty size` read `33 94`, not `33 100`; the cause is not yet known. After shrinking, `stty size` read `28 76`. The larger size was not recorded.
 
-**Result (2026-12-19, commit 945d999):** all six steps passed. Claude ran them through System Events and screen captures. Step 2 read `33 94` at the default size. In step 4 the window was resized to 1000x700, `top` redrew to the new width, and `stty size` then read `37 118`. Step 5 failed on the earlier build: closing the window left the process running. Commit 945d999 quits the app when its last window closes, and the process now exits. In step 6, `seq 1 200` scrolled up about 20 lines with ten wheel notches, and a key press jumped back to the bottom. The shrink-clipping limitation above was not re-tested.
+**Result (2026-12-19, commit 6973dcc):** all six steps passed. Claude ran them through System Events and screen captures. Step 2 read `33 94` at the default size. In step 4 the window was resized to 1000x700, `top` redrew to the new width, and `stty size` then read `37 118`. Step 5 failed on the earlier build: closing the window left the process running. Commit 6973dcc quits the app when its last window closes, and the process now exits. In step 6, `seq 1 200` scrolled up about 20 lines with ten wheel notches, and a key press jumped back to the bottom. The shrink-clipping limitation above was not re-tested.
 
 ## Vertical tabs check (issue #2)
 
@@ -134,13 +134,13 @@ Run by hand after changes to the sidebar, session list, or shortcut code. Record
 5. Type `exit` in a session with another session open. Expect its entry to stay, marked finished, and the app still running. Press Cmd+W and expect the entry removed. Close the last session with Cmd+W. Expect the app to quit (`pgrep -fl trestle-app` finds nothing).
 6. Create two sessions with different output, then click the first sidebar entry. Expect only the first session's output shown.
 
-**Result (2026-12-19, commit 0e89ded):** steps 1–4 passed. Steps were sent through System Events and checked with screen captures.
+**Result (2026-12-19, commit 0536c63):** steps 1–4 passed. Steps were sent through System Events and checked with screen captures.
 
-**Result (2026-12-19, commit fc399ef):** step 5 passed as it was then written, when `exit` removed the entry. The app stayed up after `exit` and quit after Cmd+W closed the last session.
+**Result (2026-12-19, commit 7f58837):** step 5 passed as it was then written, when `exit` removed the entry. The app stayed up after `exit` and quit after Cmd+W closed the last session.
 
-**Result (2026-12-19, commit 42f92e2 and later):** step 6 passed. Clicking the first sidebar entry showed that session's output. The check was run by hand; an automated click did not reach the sidebar.
+**Result (2026-12-19, commit e9f2767 and later):** step 6 passed. Clicking the first sidebar entry showed that session's output. The check was run by hand; an automated click did not reach the sidebar.
 
-**Result (2026-12-20, commit a79f748):** the teardown checks passed. Each run started an interactive shell that ignores SIGHUP, with a background and a foreground `sleep` job. Closing the session with Cmd+W, or with the window's close button, ended the app, the shell, and both jobs. Cmd+Q does nothing, because the app has no Cmd+Q binding. That gap is tracked in #6.
+**Result (2026-12-20, commit 35c04dd):** the teardown checks passed. Each run started an interactive shell that ignores SIGHUP, with a background and a foreground `sleep` job. Closing the session with Cmd+W, or with the window's close button, ended the app, the shell, and both jobs. Cmd+Q does nothing, because the app has no Cmd+Q binding. That gap is tracked in #6.
 
 ## Split panes check (issue #3)
 
@@ -153,7 +153,7 @@ Run by hand after changes to the pane layout, split, or focus code. Activate the
 5. Press Cmd+W with the focused pane being the new one. Expect one shell left, and the app still running. Press Cmd+W again. Expect the app to quit.
 6. Click a pane. Expect it to take focus and be outlined. This step is by hand; osascript clicks do not reach the app.
 
-**Result (2026-12-20, commit 197d6a8):** steps 1–5 passed. Keystrokes were sent through System Events and checked with screen captures and shell counts (`pgrep -P`). Shells went 2 → 1 → 0 and the app went up → down. In one early run the Cmd+D keystroke was not received and no split was made. A later run with the app activated first passed, and the cause of the first miss was not found.
+**Result (2026-12-20, commit 3557d23):** steps 1–5 passed. Keystrokes were sent through System Events and checked with screen captures and shell counts (`pgrep -P`). Shells went 2 → 1 → 0 and the app went up → down. In one early run the Cmd+D keystroke was not received and no split was made. A later run with the app activated first passed, and the cause of the first miss was not found.
 
 **Not tested yet:** step 6 (click to focus), Cmd+Option+Right and Cmd+Option+Down, closing the first of two panes with Cmd+W, a pane's shell exiting with `exit`, and resizing the window with several panes open.
 
@@ -165,7 +165,7 @@ Run by hand after changes to the cursor or pane drawing code. Activate the app b
 2. Type `printf '\033[?25l'` and Enter. Expect no block cursor at the prompt. Type `printf '\033[?25h'` and Enter. Expect the block to return.
 3. Split with Cmd+D. Expect the block only in the focused pane, not in the other.
 
-**Result (2026-12-20, commit 70daacc):** steps 1 and 2 passed. Keystrokes were sent through System Events and checked with screen captures. Step 3 has not been checked yet.
+**Result (2026-12-20, commit 574a6c7):** steps 1 and 2 passed. Keystrokes were sent through System Events and checked with screen captures. Step 3 has not been checked yet.
 
 ## Status indicator check (issue #4)
 
@@ -178,7 +178,7 @@ Run by hand after changes to status detection, the sidebar, or session closing. 
 5. Press Cmd+2 and type. Expect the old output still shown, no cursor, and no typed text. Press Cmd+W. Expect the row removed.
 6. Press Cmd+W to close the `sleep` pane, then run `exit` in the last session. Expect the app to stay open and show an empty muted lavender outline. Press Cmd+W. Expect the app to quit.
 
-**Result (2026-12-21, commit a18a3fc):** all six steps passed. Keystrokes were sent through System Events and checked with screen captures. The one second limit for finished is covered by an integration test, not by this check.
+**Result (2026-12-21, commit 43820e5):** all six steps passed. Keystrokes were sent through System Events and checked with screen captures. The one second limit for finished is covered by an integration test, not by this check.
 
 **Not tested yet:** a coding agent running inside the app.
 
@@ -192,7 +192,7 @@ Run by hand after changes to quitting, the app menu, or how sessions close. Acti
 4. Repeat steps 1 and 2, then choose Quit Trestle from the menu. Expect the same.
 5. Repeat steps 1 and 2, then quit from the Dock. Expect the same.
 
-**Result (2026-12-21, commit 7ef2b4a):** all five steps passed, each quit taking under a second. Step 5 used `NSRunningApplication.terminate` in place of a click on the Dock. The menu bar shows the title `trestle-app`, because macOS uses the program's file name until the app is packaged.
+**Result (2026-12-21, commit 242f531):** all five steps passed, each quit taking under a second. Step 5 used `NSRunningApplication.terminate` in place of a click on the Dock. The menu bar shows the title `trestle-app`, because macOS uses the program's file name until the app is packaged.
 
 **Not tested yet:** logging out or restarting with sessions open, and Intel Macs.
 
@@ -208,7 +208,7 @@ Run by hand after changes to the `trestle` command, the control socket, or how t
 6. Use an unknown id, a finished session, and a missing directory. Expect an error and exit status 1 each time.
 7. Close the last session. Expect exit status 0, and the app to quit.
 
-**Result (2026-12-21, commit 20d7dad):** all seven steps passed. Closing the last session was repeated seven times, and the command got its reply each time.
+**Result (2026-12-21, commit 05dfdd3):** all seven steps passed. Closing the last session was repeated seven times, and the command got its reply each time.
 
 **Not tested yet:** a caller from another user account, which the app refuses by user id.
 
@@ -228,7 +228,7 @@ Run by hand after changes to the tab rows, the pane layout, the shortcuts, or ho
 10. Run `trestle open`. Expect a new vertical tab, and the selected tab to stay selected. Close the new session with `trestle close`.
 11. Start `(trap true HUP; exec sleep 43777) &` in a tab, select another tab, and press Cmd+Q. Expect the app to exit with no `sleep` left.
 
-**Result (2026-12-22, commit c72d8ee, macOS 27.3):** all eleven steps passed with scripted keys and mouse events. The run was split into parts because another program took the focus. In step 6 the window was set to 170 by 60 points. On the build before this change, a split window that small crashed the app in a window test.
+**Result (2026-12-22, commit 57e8ef8, macOS 27.3):** all eleven steps passed with scripted keys and mouse events. The run was split into parts because another program took the focus. In step 6 the window was set to 170 by 60 points. On the build before this change, a split window that small crashed the app in a window test.
 
 ## Pane map check (issue #33)
 
@@ -241,7 +241,7 @@ Run by hand after changes to the pane map, the tabs, or the status colours. The 
 5. Look at a tab running `zsh` and one with a very long name. Expect the ID, the dial, and the close button on both, and only the long name cut short.
 6. Run `trestle send` with the ID shown on a tab, with its leading zero. Expect the text in that tab.
 
-**Result (2026-12-22, commit 7bcc3f6, macOS 27.3):** all six steps passed on a Retina display, checked with window captures. A temporary build opened the panes at launch in place of the shortcuts, with the same drawing code.
+**Result (2026-12-22, commit 9d0758e, macOS 27.3):** all six steps passed on a Retina display, checked with window captures. A temporary build opened the panes at launch in place of the shortcuts, with the same drawing code.
 
 **Not tested yet:** a display that is not Retina.
 
@@ -259,7 +259,7 @@ Run by hand after changes to the colours, the line drawings, the bridge, or the 
 8. Leave the app idle for a minute. Expect its own CPU use to stay close to what it was before the change.
 9. Repeat steps 1 to 5 on a display that is not Retina. Expect every line to stay clear.
 
-**Result (2026-12-22, commit 46d61f0, macOS 27.3):** steps 1 to 8 passed on a Retina display, checked with window captures. A temporary build opened the panes and tabs at launch in place of the shortcuts, with the same drawing code. The pointer was tried on the sidebar toggle only. The display hid at 407 points wide and showed at 408, and the bridge hid with ten rows and came back with nine. CPU read 19% while `top` showed 18% in use. Memory read 62% while `top` counted 23 of 24 GB as used. Idle CPU use over 30 seconds was 1.8% both before and after the change, in debug builds.
+**Result (2026-12-22, commit 4cb755b, macOS 27.3):** steps 1 to 8 passed on a Retina display, checked with window captures. A temporary build opened the panes and tabs at launch in place of the shortcuts, with the same drawing code. The pointer was tried on the sidebar toggle only. The display hid at 407 points wide and showed at 408, and the bridge hid with ten rows and came back with nine. CPU read 19% while `top` showed 18% in use. Memory read 62% while `top` counted 23 of 24 GB as used. Idle CPU use over 30 seconds was 1.8% both before and after the change, in debug builds.
 
 **Not tested yet:** step 9. Turning off `NSHighResolutionCapable` in a copy of the app bundle did not lower the resolution. A window test checks that the ticks stay clear of the text at normal resolution, but not how the lines look.
 
@@ -276,7 +276,7 @@ Run by hand after changes to selecting, copying, pasting, or the selection colou
 7. Choose Edit > Paste. Expect the text in the focused pane.
 8. Select text in each of the nine palettes. Expect the mark to be easy to see, and the text on it easy to read.
 
-**Result (2026-12-23, commit 8405ab5, macOS 27.3):** steps 1, 2, 4, 6, 7, and 8 passed. Claude ran them with a script that moved the mouse and used the Edit menu, and checked window captures. For step 3, the script read the clipboard instead of pasting into another app, and the wrapped line was one line.
+**Result (2026-12-23, commit a7ec9c8, macOS 27.3):** steps 1, 2, 4, 6, 7, and 8 passed. Claude ran them with a script that moved the mouse and used the Edit menu, and checked window captures. For step 3, the script read the clipboard instead of pasting into another app, and the wrapped line was one line.
 
 **Not tested yet:** in step 5, the new lines fitted on the screen, so the marked word stayed marked but did not have to move. The Cmd+C and Cmd+V keys were not pressed in the real app. Automated tests cover both.
 
@@ -292,7 +292,7 @@ Run by hand after changes to the palettes, the `trestle palette` command, or how
 6. Choose nord, quit the app, and start it again. Expect nord.
 7. Quit the app, write `pink` in the `palette` file, and start it. Expect violet.
 
-**Result (2026-12-23, commit 0892d8d, macOS 27.3):** all seven steps passed on a Retina display, with an invented track sent by a script. Claude checked the colours with window captures and the rest from the command's output. Black, the first standard colour, is hard to see in most palettes, and in Gruvbox it is the same as the background, as published.
+**Result (2026-12-23, commit 1ede33a, macOS 27.3):** all seven steps passed on a Retina display, with an invented track sent by a script. Claude checked the colours with window captures and the rest from the command's output. Black, the first standard colour, is hard to see in most palettes, and in Gruvbox it is the same as the background, as published.
 
 ## Spotify check (issue #35)
 
@@ -309,7 +309,7 @@ Run by hand after changes to the track, the bars, or the title bar. A script can
 9. Compare CPU use with a track playing and with none. Expect Trestle's own use to stay close. Note the use of `WindowServer` too, which draws the moving bars.
 10. Play, pause, and skip in the real Spotify. Expect the title bar to follow.
 
-**Result (2026-12-23, commit f7a89fe, macOS 27.3):** steps 1 to 9 passed with an invented track sent by a script. Claude checked them with screen captures and posted mouse events. The app was started from a terminal. For step 1, macOS's permission log had no request from Trestle, and the app had no network connections. In step 6 the track showed at 600 points wide and was gone at 543. In step 8 a copy of Trestle with Spotify's bundle id stood in for Spotify. In step 9 Trestle used 2.1% and 2.2% of one core with no track, and 2.4% with one. `WindowServer` used about 20 points more of one core while the bars moved (see decision 0007).
+**Result (2026-12-23, commit 6f6304d, macOS 27.3):** steps 1 to 9 passed with an invented track sent by a script. Claude checked them with screen captures and posted mouse events. The app was started from a terminal. For step 1, macOS's permission log had no request from Trestle, and the app had no network connections. In step 6 the track showed at 600 points wide and was gone at 543. In step 8 a copy of Trestle with Spotify's bundle id stood in for Spotify. In step 9 Trestle used 2.1% and 2.2% of one core with no track, and 2.4% with one. `WindowServer` used about 20 points more of one core while the bars moved (see decision 0007).
 
 **Not tested yet:** step 10.
 
@@ -324,9 +324,9 @@ Run by hand after changes to the title bar or its buttons. Scripted mouse events
 5. Drag from the bare title bar. Expect the window to move.
 6. Double-click the bare title bar twice. Expect the window to zoom and return, or whatever the macOS title bar setting says.
 
-**Result (2026-12-22, commit d35edac, macOS 27.3):** all six steps passed with scripted mouse events. The same double-click also zoomed an ordinary macOS window. Dragging was also confirmed by hand.
+**Result (2026-12-22, commit eafc3af, macOS 27.3):** all six steps passed with scripted mouse events. The same double-click also zoomed an ordinary macOS window. Dragging was also confirmed by hand.
 
-**Result (2026-12-22, commit c72d8ee, macOS 27.3):** steps 1, 3, and 5 passed after the layout button was removed. Dragging from the toggle left the window where it was. The rest of step 4, and steps 2 and 6, were not repeated.
+**Result (2026-12-22, commit 57e8ef8, macOS 27.3):** steps 1, 3, and 5 passed after the layout button was removed. Dragging from the toggle left the window where it was. The rest of step 4, and steps 2 and 6, were not repeated.
 
 ## Not tested yet
 
