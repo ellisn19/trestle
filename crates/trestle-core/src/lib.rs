@@ -14,7 +14,7 @@ pub use control::{
     MAX_BODY_LEN, ProtocolError, Reply, Request, SOCKET_ENV_VAR, SessionSummary, frame_body_len,
     socket_path,
 };
-pub use palette::{DEFAULT_PALETTE, PALETTES, Palette, TerminalColours};
+pub use palette::{DEFAULT_PALETTE, PALETTES, Palette, TerminalColours, contrast};
 pub use pane_junctions::{Junction, junctions};
 pub use pane_layout::{Direction, Pane, PaneTree, Rect, Split, TAB_ROWS};
 pub use pane_map::{PaneCell, PaneMap};

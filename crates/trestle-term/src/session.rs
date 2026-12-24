@@ -9,17 +9,22 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustix::termios::{LocalModes, tcgetattr};
-use trestle_core::{Observation, Status, StatusTracker};
+use trestle_core::{Observation, Palette, Status, StatusTracker, contrast};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
 use alacritty_terminal::grid::{Dimensions, Scroll};
-use alacritty_terminal::index::{Column, Line};
+use alacritty_terminal::index::{Column, Line, Point};
+use alacritty_terminal::selection::Selection;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
-use alacritty_terminal::vte::ansi::Color;
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
+
+use crate::input::paste_bytes;
+use crate::render::colour_value;
+use crate::selection::{CellPoint, SelectionUnit, selected_text};
 
 const LINES: usize = 24;
 const COLUMNS: usize = 80;
@@ -91,6 +96,17 @@ fn colours(cell: &Cell) -> (Color, Color) {
     }
 }
 
+const READABLE_CONTRAST: f64 = 2.0;
+
+fn selected_colour(text: Color, palette: &Palette) -> Color {
+    let value = colour_value(text, &palette.terminal);
+    if contrast(value, palette.selection) < READABLE_CONTRAST {
+        Color::Named(NamedColor::Foreground)
+    } else {
+        text
+    }
+}
+
 const FALLBACK_SHELL: &str = "/bin/zsh";
 
 pub fn command_shell(command: &str, user_shell: Option<&str>) -> Shell {
@@ -122,6 +138,12 @@ fn visible_line(term: &Term<Events>, line: usize) -> Line {
     Line(line as i32 - term.grid().display_offset() as i32)
 }
 
+fn grid_point(term: &Term<Events>, at: CellPoint) -> Point {
+    let row = at.row.min(term.screen_lines() - 1);
+    let column = at.column.min(term.columns() - 1);
+    Point::new(visible_line(term, row), Column(column))
+}
+
 fn cursor_row(line: i32, display_offset: usize, screen_lines: usize) -> Option<usize> {
     let row = i64::from(line) + display_offset as i64;
     usize::try_from(row).ok().filter(|row| *row < screen_lines)
@@ -136,6 +158,7 @@ pub struct Session {
     master: Option<File>,
     pty_fd: RawFd,
     status: StatusTracker,
+    selected: Option<String>,
     reader: Option<JoinHandle<(EventLoop<Pty, Events>, State)>>,
     cleanup: Option<JoinHandle<()>>,
 }
@@ -189,6 +212,7 @@ impl Session {
             master: Some(master),
             pty_fd,
             status: StatusTracker::new(Instant::now()),
+            selected: None,
             reader: Some(reader),
             cleanup: None,
         })
@@ -216,6 +240,37 @@ impl Session {
         self.term.lock().scroll_display(Scroll::Delta(lines));
     }
 
+    pub fn start_selection(&mut self, at: CellPoint, unit: SelectionUnit) {
+        let mut term = self.term.lock();
+        let point = grid_point(&term, at);
+        term.selection = Some(Selection::new(unit.kind(), point, at.side()));
+        self.selected = selected_text(&term);
+    }
+
+    pub fn extend_selection(&mut self, to: CellPoint) {
+        let mut term = self.term.lock();
+        let point = grid_point(&term, to);
+        if let Some(selection) = &mut term.selection {
+            selection.update(point, to.side());
+            self.selected = selected_text(&term);
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.term.lock().selection = None;
+        self.selected = None;
+    }
+
+    pub fn selected_text(&self) -> Option<String> {
+        selected_text(&self.term.lock())
+    }
+
+    fn drop_changed_selection(&mut self) {
+        if self.selected_text() != self.selected {
+            self.clear_selection();
+        }
+    }
+
     pub fn take_output(&self) -> bool {
         self.events.output.swap(false, Ordering::AcqRel)
     }
@@ -229,6 +284,9 @@ impl Session {
     }
 
     pub fn refresh_status(&mut self, output: bool) -> bool {
+        if output {
+            self.drop_changed_selection();
+        }
         let observation = Observation {
             exited: self.has_exited(),
             output,
@@ -241,9 +299,17 @@ impl Session {
         changed
     }
 
+    pub fn paste(&self, text: &str) {
+        let marked = self.asked_for_marked_pastes();
+        self.send_input(&paste_bytes(text, marked));
+    }
+
+    fn asked_for_marked_pastes(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn send_line(&self, text: &str) {
-        let bracketed_paste = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-        let line = if bracketed_paste {
+        let line = if self.asked_for_marked_pastes() {
             format!("\x1b[200~{}\x1b[201~\r", text.replace('\x1b', ""))
         } else {
             format!("{text}\r")
@@ -300,15 +366,27 @@ impl Session {
         (cell.c, fg, bg)
     }
 
-    pub fn rows(&self) -> Vec<Vec<(char, Color, Color)>> {
+    pub fn rows(&self, palette: &Palette) -> Vec<Vec<(char, Color, Color)>> {
         let term = self.term.lock();
         let grid = term.grid();
+        let selection = term
+            .selection
+            .as_ref()
+            .and_then(|selection| selection.to_range(&*term));
+        let [_, r, g, b] = palette.selection.to_be_bytes();
+        let highlight = Color::Spec(Rgb { r, g, b });
         (0..term.screen_lines())
             .map(|line| {
                 (0..term.columns())
                     .map(|column| {
-                        let cell = &grid[visible_line(&term, line)][Column(column)];
-                        let (fg, bg) = colours(cell);
+                        let point = Point::new(visible_line(&term, line), Column(column));
+                        let cell = &grid[point];
+                        let selected = selection.is_some_and(|range| range.contains(point));
+                        let (fg, bg) = if selected {
+                            (selected_colour(cell.fg, palette), highlight)
+                        } else {
+                            colours(cell)
+                        };
                         (cell.c, fg, bg)
                     })
                     .collect()

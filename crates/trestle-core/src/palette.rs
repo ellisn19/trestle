@@ -19,6 +19,7 @@ pub struct Palette {
     pub accent: u32,
     pub hover: u32,
     pub selected: u32,
+    pub selection: u32,
     pub running: u32,
     pub waiting: u32,
     pub finished: u32,
@@ -37,6 +38,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0x7b82d6,
         hover: 0x2f3252,
         selected: 0x26283a,
+        selection: 0x3d4270,
         running: 0x5fa8a0,
         waiting: 0xf2b04a,
         finished: 0x6f7390,
@@ -60,6 +62,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0xe0a040,
         hover: 0x3a2c17,
         selected: 0x2f2415,
+        selection: 0x54401f,
         running: 0x86b08a,
         waiting: 0x5cc8ff,
         finished: 0x8a7a66,
@@ -83,6 +86,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0x5fce82,
         hover: 0x1f3a28,
         selected: 0x1b2e21,
+        selection: 0x2a5236,
         running: 0x57b3b8,
         waiting: 0xf2b04a,
         finished: 0x71806f,
@@ -106,6 +110,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0xbd93f9,
         hover: 0x3a3d52,
         selected: 0x44475a,
+        selection: 0x4d5170,
         running: 0x8be9fd,
         waiting: 0xffb86c,
         finished: 0x6272a4,
@@ -129,6 +134,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0x88c0d0,
         hover: 0x434c5e,
         selected: 0x3b4252,
+        selection: 0x4c5a75,
         running: 0xa3be8c,
         waiting: 0xd08770,
         finished: 0x7b88a1,
@@ -152,6 +158,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0x83a598,
         hover: 0x504945,
         selected: 0x3c3836,
+        selection: 0x504945,
         running: 0x8ec07c,
         waiting: 0xfabd2f,
         finished: 0x928374,
@@ -175,6 +182,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0x268bd2,
         hover: 0x0d4250,
         selected: 0x073642,
+        selection: 0x11495a,
         running: 0x2aa198,
         waiting: 0xb58900,
         finished: 0x586e75,
@@ -198,6 +206,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0x7aa2f7,
         hover: 0x292e42,
         selected: 0x283457,
+        selection: 0x33467c,
         running: 0x73daca,
         waiting: 0xe0af68,
         finished: 0x565f89,
@@ -221,6 +230,7 @@ pub static PALETTES: [Palette; 9] = [
         accent: 0x89b4fa,
         hover: 0x45475a,
         selected: 0x313244,
+        selection: 0x4a4d66,
         running: 0x94e2d5,
         waiting: 0xfab387,
         finished: 0x6c7086,
@@ -263,30 +273,30 @@ impl Palette {
     }
 }
 
+fn linear(colour: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| {
+        let channel = f64::from((colour >> shift) & 0xff) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+fn luminance(colour: u32) -> f64 {
+    let [red, green, blue] = linear(colour);
+    0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+pub fn contrast(one: u32, other: u32) -> f64 {
+    let (one, other) = (luminance(one) + 0.05, luminance(other) + 0.05);
+    one.max(other) / one.min(other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn linear(colour: u32) -> [f64; 3] {
-        [16, 8, 0].map(|shift| {
-            let channel = f64::from((colour >> shift) & 0xff) / 255.0;
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        })
-    }
-
-    fn luminance(colour: u32) -> f64 {
-        let [red, green, blue] = linear(colour);
-        0.2126 * red + 0.7152 * green + 0.0722 * blue
-    }
-
-    fn contrast(one: u32, other: u32) -> f64 {
-        let (one, other) = (luminance(one) + 0.05, luminance(other) + 0.05);
-        one.max(other) / one.min(other)
-    }
 
     fn lab(colour: u32) -> [f64; 3] {
         let [red, green, blue] = linear(colour);
@@ -364,6 +374,19 @@ mod tests {
                 let contrast = contrast(colour, background);
                 assert!(contrast >= 1.5, "{} {index}: {contrast}", palette.name);
             }
+        }
+    }
+
+    #[test]
+    fn selected_text_stands_out_and_can_be_read_in_every_palette() {
+        for palette in &PALETTES {
+            let TerminalColours {
+                text, background, ..
+            } = palette.terminal;
+            let highlight = contrast(palette.selection, background);
+            assert!(highlight >= 1.5, "{}: {highlight}", palette.name);
+            let text = contrast(text, palette.selection);
+            assert!(text >= 3.5, "{}: {text}", palette.name);
         }
     }
 

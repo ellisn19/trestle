@@ -730,3 +730,23 @@ fn a_line_is_marked_as_pasted_only_when_the_program_asks_for_it() {
         assert!(lines.iter().any(|line| line == expected), "{lines:?}");
     }
 }
+
+#[test]
+fn a_paste_reaches_the_program_and_is_marked_only_when_it_asks() {
+    for (setup, expected) in [
+        ("printf '\\033[?2004h'", ["^[[200~one", "two^[[201~"]),
+        ("true", ["one", "two"]),
+    ] {
+        let home = TestHome::new();
+        let session = spawn_script(&home, &format!("{setup}; stty -echo; echo READY; cat -v"));
+        wait_for_marker(&session, "READY");
+
+        session.paste("one\ntwo");
+        session.send_input(b"\r");
+
+        let lines = wait_for_marker(&session, "two");
+        let start = lines.iter().position(|line| line == expected[0]);
+        let start = start.unwrap_or_else(|| panic!("{lines:?}"));
+        assert_eq!(lines[start + 1], expected[1]);
+    }
+}
