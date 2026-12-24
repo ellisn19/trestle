@@ -10,7 +10,7 @@ The title bar shows the track that Spotify is playing. This should not need a pe
 
 Spotify sends a macOS distributed notification each time playback changes, with the player state, the name, and the artist. Any program can listen for it.
 
-Beside the track, five bars move while it plays. In a trial, redrawing the window for each step took about 16% of one core. Letting Core Animation move them took about 1%. Both figures are from a development build.
+Beside the track, five bars move while it plays. In a trial, redrawing the window for each step took about 16% of one core. Letting Core Animation move them took about 1%. Both figures are from a development build, and cover only Trestle's own process.
 
 ## Decision
 
@@ -32,5 +32,6 @@ Beside the track, five bars move while it plays. In a trial, redrawing the windo
 - Spotify does not document the notification. If it changes, the track stops showing, and nothing else is affected.
 - Any program can send the same notification, so the text is only ever shown.
 - The bars do not follow the sound.
+- While the bars move, macOS's window server uses about 20 points more of one core, measured on one Mac. This does not show in Trestle's own CPU use. A lower frame rate for the animation did not help. Heights that jump, or eight changes a second without an animation, still cost about 12 points, and the movement is no longer smooth.
 - GPUI's test window has no macOS layer, so how the bars look is checked by hand (see the Spotify check in docs/testing.md).
 - When GPUI is updated, check that the pinned versions still match the ones it uses.

@@ -254,8 +254,12 @@ Run by hand after changes to the track, the bars, or the title bar. A script can
 6. Make the window narrower. Expect the bars to stay beside the text, then the track to go while CPU and memory still show. Make it wider. Expect both back.
 7. Drag the window by the track. Expect the window to move.
 8. Send a playing track, then quit an application whose bundle id is `com.spotify.client`. Expect the track to go.
-9. Leave a track playing for a minute. Expect Trestle's CPU use to stay close to what it is with no track.
+9. Compare CPU use with a track playing and with none. Expect Trestle's own use to stay close. Note the use of `WindowServer` too, which draws the moving bars.
 10. Play, pause, and skip in the real Spotify. Expect the title bar to follow.
+
+**Result (2026-12-23, commit f7a89fe, macOS 27.3):** steps 1 to 9 passed with an invented track sent by a script. Claude checked them with screen captures and posted mouse events. The app was started from a terminal. For step 1, macOS's permission log had no request from Trestle, and the app had no network connections. In step 6 the track showed at 600 points wide and was gone at 543. In step 8 a copy of Trestle with Spotify's bundle id stood in for Spotify. In step 9 Trestle used 2.1% and 2.2% of one core with no track, and 2.4% with one. `WindowServer` used about 20 points more of one core while the bars moved (see decision 0007).
+
+**Not tested yet:** step 10.
 
 ## Title bar check (issue #12)
 
