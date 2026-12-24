@@ -148,7 +148,7 @@ Run by hand after changes to the cursor or pane drawing code. Activate the app b
 
 ## Status indicator check (issue #4)
 
-Run by hand after changes to status detection, the sidebar, or session closing. Activate the app before each keystroke, and record the result below with the date and commit.
+Run by hand after changes to status detection, the sidebar, or session closing. The colours are those of the violet palette. Activate the app before each keystroke, and record the result below with the date and commit.
 
 1. Start the app and leave the prompt alone for two seconds. Expect a filled amber cell in the sidebar row, and an amber dial with two bars on the tab.
 2. Run `while :; do date; sleep 0.2; done`. Expect a teal outline with a dot in the sidebar, and a teal dial with a filled quarter on the tab.
@@ -226,7 +226,7 @@ Run by hand after changes to the pane map, the tabs, or the status colours. The 
 
 ## Look check (issue #34)
 
-Run by hand after changes to the colours, the line drawings, the bridge, or the CPU and memory display. The simulated window does not draw, so only this check shows how they look. Record the result below with the date and commit.
+Run by hand after changes to the colours, the line drawings, the bridge, or the CPU and memory display. The simulated window does not draw, so only this check shows how they look. The colours are those of the violet palette. Record the result below with the date and commit.
 
 1. Split a pane, then open a second tab in one half. Expect a lavender outline around the focused pane, a bright bar along the top of its selected tab, and a dimmer bar in the other pane. Move the focus. Expect the bright bar and the outline to move with it.
 2. Open a second vertical tab. Expect the selected sidebar row to have a dark lavender background and a bar on its left edge.
@@ -241,6 +241,20 @@ Run by hand after changes to the colours, the line drawings, the bridge, or the 
 **Result (2026-12-22, commit 46d61f0, macOS 27.3):** steps 1 to 8 passed on a Retina display, checked with window captures. A temporary build opened the panes and tabs at launch in place of the shortcuts, with the same drawing code. The pointer was tried on the sidebar toggle only. The display hid at 407 points wide and showed at 408, and the bridge hid with ten rows and came back with nine. CPU read 19% while `top` showed 18% in use. Memory read 62% while `top` counted 23 of 24 GB as used. Idle CPU use over 30 seconds was 1.8% both before and after the change, in debug builds.
 
 **Not tested yet:** step 9. Turning off `NSHighResolutionCapable` in a copy of the app bundle did not lower the resolution. A window test checks that the ticks stay clear of the text at normal resolution, but not how the lines look.
+
+## Palette check (issue #36)
+
+Run by hand after changes to the palettes, the `trestle palette` command, or how colours are drawn. Set `TRESTLE_SOCKET` to a path in a new folder, so the check does not change your own choice. Record the result below with the date and commit.
+
+1. Start the app with no `palette` file in the folder, and run `trestle palette`. Expect nine names, with `*` before violet.
+2. Print the 16 standard colours and run `git log`. Open a second tab that keeps running a command, and leave the first waiting. Run `trestle palette <name>` for each palette. Expect the window, the text already on screen, and the output colours to change straight away.
+3. In each palette, look at the waiting and running marks. Expect to tell them apart at a glance, and expect waiting to stand out from the accent bars.
+4. Play a track while changing the palette. Expect the bars beside it to change colour and keep moving.
+5. Run `trestle palette pink`. Expect an error that lists the nine names, exit status 1, and no change in the window.
+6. Choose nord, quit the app, and start it again. Expect nord.
+7. Quit the app, write `pink` in the `palette` file, and start it. Expect violet.
+
+**Result (2026-12-23, commit 0892d8d, macOS 27.3):** all seven steps passed on a Retina display, with an invented track sent by a script. Claude checked the colours with window captures and the rest from the command's output. Black, the first standard colour, is hard to see in most palettes, and in Gruvbox it is the same as the background, as published.
 
 ## Spotify check (issue #35)
 

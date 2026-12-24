@@ -1,53 +1,18 @@
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
+use trestle_core::TerminalColours;
 
-const DEFAULT_FOREGROUND: u32 = 0xe5e5e5;
-
-const ANSI_COLOURS: [NamedColor; 16] = [
-    NamedColor::Black,
-    NamedColor::Red,
-    NamedColor::Green,
-    NamedColor::Yellow,
-    NamedColor::Blue,
-    NamedColor::Magenta,
-    NamedColor::Cyan,
-    NamedColor::White,
-    NamedColor::BrightBlack,
-    NamedColor::BrightRed,
-    NamedColor::BrightGreen,
-    NamedColor::BrightYellow,
-    NamedColor::BrightBlue,
-    NamedColor::BrightMagenta,
-    NamedColor::BrightCyan,
-    NamedColor::BrightWhite,
-];
-
-fn named_rgb(named: NamedColor) -> u32 {
-    match named {
-        NamedColor::Black => 0x000000,
-        NamedColor::Red => 0xcd0000,
-        NamedColor::Green => 0x00cd00,
-        NamedColor::Yellow => 0xcdcd00,
-        NamedColor::Blue => 0x0000ee,
-        NamedColor::Magenta => 0xcd00cd,
-        NamedColor::Cyan => 0x00cdcd,
-        NamedColor::White => 0xe5e5e5,
-        NamedColor::BrightBlack => 0x7f7f7f,
-        NamedColor::BrightRed => 0xff0000,
-        NamedColor::BrightGreen => 0x00ff00,
-        NamedColor::BrightYellow => 0xffff00,
-        NamedColor::BrightBlue => 0x5c5cff,
-        NamedColor::BrightMagenta => 0xff00ff,
-        NamedColor::BrightCyan => 0x00ffff,
-        NamedColor::BrightWhite => 0xffffff,
-        NamedColor::Background => 0x202020,
-        _ => DEFAULT_FOREGROUND,
+fn named_rgb(named: NamedColor, colours: &TerminalColours) -> u32 {
+    if named == NamedColor::Background {
+        return colours.background;
     }
+    let standard = colours.standard.get(named as usize);
+    standard.copied().unwrap_or(colours.text)
 }
 
-fn indexed_rgb(index: u8) -> u32 {
+fn indexed_rgb(index: u8, colours: &TerminalColours) -> u32 {
     const CUBE_LEVELS: [u32; 6] = [0x00, 0x5f, 0x87, 0xaf, 0xd7, 0xff];
     match index {
-        0..=15 => named_rgb(ANSI_COLOURS[usize::from(index)]),
+        0..=15 => colours.standard[usize::from(index)],
         16..=231 => {
             let cube = u32::from(index - 16);
             let red = CUBE_LEVELS[(cube / 36) as usize];
@@ -62,13 +27,13 @@ fn indexed_rgb(index: u8) -> u32 {
     }
 }
 
-pub fn colour_value(colour: Color) -> u32 {
+pub fn colour_value(colour: Color, colours: &TerminalColours) -> u32 {
     match colour {
         Color::Spec(spec) => {
             (u32::from(spec.r) << 16) | (u32::from(spec.g) << 8) | u32::from(spec.b)
         }
-        Color::Named(named) => named_rgb(named),
-        Color::Indexed(index) => indexed_rgb(index),
+        Color::Named(named) => named_rgb(named, colours),
+        Color::Indexed(index) => indexed_rgb(index, colours),
     }
 }
 
@@ -103,7 +68,8 @@ pub fn runs(cells: impl IntoIterator<Item = (char, Color, Color)>) -> Vec<Run> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use alacritty_terminal::vte::ansi::NamedColor;
+    use alacritty_terminal::vte::ansi::Rgb;
+    use trestle_core::{PALETTES, Palette};
 
     #[test]
     fn adjacent_cells_with_the_same_colours_form_one_run() {
@@ -148,24 +114,56 @@ mod tests {
         assert_eq!(styled.len(), 2);
     }
 
-    #[test]
-    fn named_red_uses_the_red_palette_entry() {
-        assert_eq!(colour_value(Color::Named(NamedColor::Red)), 0xcd0000);
+    fn values_in(palette: &str, colours: &[Color]) -> Vec<u32> {
+        let palette = Palette::named(palette).expect("the palette exists");
+        colours
+            .iter()
+            .map(|colour| colour_value(*colour, &palette.terminal))
+            .collect()
     }
 
     #[test]
-    fn default_foreground_is_light_grey() {
-        assert_eq!(colour_value(Color::Named(NamedColor::Foreground)), 0xe5e5e5);
+    fn standard_colours_follow_the_palette_by_name_and_by_number() {
+        let colours = [
+            Color::Named(NamedColor::Red),
+            Color::Indexed(1),
+            Color::Named(NamedColor::BrightWhite),
+            Color::Indexed(15),
+        ];
+        assert_eq!(
+            values_in("nord", &colours),
+            [0xbf616a, 0xbf616a, 0xeceff4, 0xeceff4]
+        );
+        assert_eq!(
+            values_in("dracula", &colours),
+            [0xff5555, 0xff5555, 0xffffff, 0xffffff]
+        );
     }
 
     #[test]
-    fn indexed_colour_in_the_cube_is_computed() {
-        assert_eq!(colour_value(Color::Indexed(196)), 0xff0000);
+    fn default_text_and_background_follow_the_palette() {
+        let colours = [
+            Color::Named(NamedColor::Foreground),
+            Color::Named(NamedColor::Background),
+        ];
+        assert_eq!(values_in("violet", &colours), [0xe5e5e5, 0x202020]);
+        assert_eq!(values_in("nord", &colours), [0xe5e9f0, 0x2e3440]);
     }
 
     #[test]
-    fn indexed_grey_ramp_is_computed() {
-        assert_eq!(colour_value(Color::Indexed(232)), 0x080808);
+    fn other_indexed_and_exact_colours_are_the_same_in_every_palette() {
+        let grey = Rgb {
+            r: 0x20,
+            g: 0x20,
+            b: 0x20,
+        };
+        let colours = [Color::Indexed(196), Color::Indexed(232), Color::Spec(grey)];
+        for palette in &PALETTES {
+            assert_eq!(
+                values_in(palette.name, &colours),
+                [0xff0000, 0x080808, 0x202020]
+            );
+        }
     }
 
     #[test]

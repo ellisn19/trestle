@@ -4,9 +4,8 @@ use gpui::{
     Bounds, Div, PathBuilder, Pixels, Rgba, Window, canvas, div, fill, point, prelude::*, px, rgb,
     size,
 };
-use trestle_term::{Direction, Junction, Track};
+use trestle_term::{Direction, Junction, Palette, Track};
 
-use crate::look;
 use crate::sound_bars::{BARS_HEIGHT, BARS_WIDTH, SoundBars};
 use crate::system_stats::{HISTORY_LENGTH, History, SystemStats};
 
@@ -22,24 +21,24 @@ const GAUGE_MARKS: usize = 16;
 
 type Line = [(f32, f32); 2];
 
-pub fn toggle_symbol() -> Div {
+pub fn toggle_symbol(palette: &Palette) -> Div {
     div()
         .flex()
         .size(px(TOGGLE_SIZE))
         .border_1()
-        .border_color(rgb(look::LABEL))
+        .border_color(rgb(palette.label))
         .rounded_sm()
         .child(
             div()
                 .h_full()
                 .w(px(5.))
                 .border_r_1()
-                .border_color(rgb(look::LABEL)),
+                .border_color(rgb(palette.label)),
         )
 }
 
-pub fn plus_symbol(length: f32) -> Div {
-    let line = || div().absolute().bg(rgb(look::LABEL));
+pub fn plus_symbol(length: f32, palette: &Palette) -> Div {
+    let line = || div().absolute().bg(rgb(palette.label));
     let middle = (length - THIN) / 2.0;
     div()
         .relative()
@@ -48,7 +47,7 @@ pub fn plus_symbol(length: f32) -> Div {
         .child(line().left(px(middle)).top_0().w(px(THIN)).h_full())
 }
 
-pub fn close_symbol() -> Div {
+pub fn close_symbol(palette: &'static Palette) -> Div {
     let lines = [
         [(0.0, 0.0), (CLOSE_SIZE, CLOSE_SIZE)],
         [(CLOSE_SIZE, 0.0), (0.0, CLOSE_SIZE)],
@@ -57,14 +56,14 @@ pub fn close_symbol() -> Div {
         canvas(
             |_, _, _| {},
             move |bounds, _, window, _| {
-                paint_lines(&lines, THIN, look::LABEL, bounds, window);
+                paint_lines(&lines, THIN, palette.label, bounds, window);
             },
         )
         .size_full(),
     )
 }
 
-pub fn tick(junction: Junction, cell_width: f32, line_height: f32) -> Div {
+pub fn tick(junction: Junction, cell_width: f32, line_height: f32, palette: &Palette) -> Div {
     let Junction { column, row, arms } = junction;
     div()
         .absolute()
@@ -84,11 +83,11 @@ pub fn tick(junction: Junction, cell_width: f32, line_height: f32) -> Div {
                 .top(px(top))
                 .w(px(width))
                 .h(px(height))
-                .bg(rgb(look::ACCENT))
+                .bg(rgb(palette.accent))
         }))
 }
 
-pub fn bridge() -> Div {
+pub fn bridge(palette: &'static Palette) -> Div {
     div()
         .debug_selector(|| "bridge".into())
         .flex()
@@ -100,7 +99,7 @@ pub fn bridge() -> Div {
         .child(
             canvas(
                 |_, _, _| {},
-                |bounds, _, window, _| paint_bridge(bounds, window),
+                move |bounds, _, window, _| paint_bridge(palette, bounds, window),
             )
             .w_full()
             .h(px(68.)),
@@ -111,13 +110,13 @@ pub fn bridge() -> Div {
                 .justify_between()
                 .pt_4()
                 .text_size(px(10.))
-                .text_color(rgb(look::LABEL))
+                .text_color(rgb(palette.label))
                 .child("TRESTLE")
                 .child(concat!("V", env!("CARGO_PKG_VERSION"))),
         )
 }
 
-fn paint_bridge(bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_bridge(palette: &Palette, bounds: Bounds<Pixels>, window: &mut Window) {
     const DECK: f32 = 5.0;
     const GROUND: f32 = 56.0;
     let width = f32::from(bounds.size.width);
@@ -137,7 +136,7 @@ fn paint_bridge(bounds: Bounds<Pixels>, window: &mut Window) {
         (left.round(), GROUND + 4.0, THIN, height)
     }));
     for block in blocks {
-        paint_block(block, look::LINE, bounds, window);
+        paint_block(block, palette.line, bounds, window);
     }
 
     let mut legs = Vec::new();
@@ -149,11 +148,11 @@ fn paint_bridge(bounds: Bounds<Pixels>, window: &mut Window) {
         legs.extend([[top_left, foot_left], [top_right, foot_right]]);
         braces.extend([[top_left, foot_right], [top_right, foot_left]]);
     }
-    paint_lines(&legs, THICK, look::LINE, bounds, window);
-    paint_lines(&braces, THIN, look::LINE, bounds, window);
+    paint_lines(&legs, THICK, palette.line, bounds, window);
+    paint_lines(&braces, THIN, palette.line, bounds, window);
 }
 
-pub fn stats_view(stats: &SystemStats) -> Div {
+pub fn stats_view(stats: &SystemStats, palette: &'static Palette) -> Div {
     let history = stats.cpu_history();
     let memory = stats.memory();
     div()
@@ -165,12 +164,12 @@ pub fn stats_view(stats: &SystemStats) -> Div {
         .gap_2()
         .w(px(STATS_WIDTH))
         .text_size(px(10.))
-        .text_color(rgb(look::LABEL))
+        .text_color(rgb(palette.label))
         .child("CPU")
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| paint_history(&history, bounds, window),
+                move |bounds, _, window, _| paint_history(&history, palette, bounds, window),
             )
             .w(px(HISTORY_LENGTH as f32 * 4.0 - 2.0))
             .h(px(GRAPH_HEIGHT)),
@@ -180,7 +179,7 @@ pub fn stats_view(stats: &SystemStats) -> Div {
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| paint_gauge(memory, bounds, window),
+                move |bounds, _, window, _| paint_gauge(memory, palette, bounds, window),
             )
             .w(px(GAUGE_MARKS as f32 * 3.0 - 2.0))
             .h(px(GRAPH_HEIGHT)),
@@ -188,8 +187,9 @@ pub fn stats_view(stats: &SystemStats) -> Div {
         .child(percentage(memory))
 }
 
-pub fn track_view(track: &Track, max_width: f32, bars: Rc<SoundBars>) -> Div {
+pub fn track_view(track: &Track, max_width: f32, bars: Rc<SoundBars>, palette: &Palette) -> Div {
     let playing = track.playing;
+    let colour = palette.track(playing);
     div()
         .debug_selector(|| "track".into())
         .flex()
@@ -197,11 +197,11 @@ pub fn track_view(track: &Track, max_width: f32, bars: Rc<SoundBars>) -> Div {
         .gap_2()
         .max_w(px(max_width))
         .text_size(px(10.))
-        .text_color(rgb(look::track_colour(playing)))
+        .text_color(rgb(colour))
         .child(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| bars.place(playing, bounds, window),
+                move |bounds, _, window, _| bars.place(playing, colour, bounds, window),
             )
             .flex_shrink_0()
             .w(px(BARS_WIDTH))
@@ -219,27 +219,32 @@ fn percentage(value: f32) -> Div {
         .child(format!("{value:.0}%"))
 }
 
-fn paint_history(history: &History, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_history(
+    history: &History,
+    palette: &Palette,
+    bounds: Bounds<Pixels>,
+    window: &mut Window,
+) {
     for (index, reading) in history.iter().enumerate() {
         let height = reading.sqrt().round().clamp(THIN, GRAPH_HEIGHT);
         let colour = if index + 1 == HISTORY_LENGTH {
-            look::LABEL
+            palette.label
         } else {
-            look::LINE
+            palette.line
         };
         let bar = (index as f32 * 4.0, GRAPH_HEIGHT - height, THICK, height);
         paint_block(bar, colour, bounds, window);
     }
 }
 
-fn paint_gauge(value: f32, bounds: Bounds<Pixels>, window: &mut Window) {
+fn paint_gauge(value: f32, palette: &Palette, bounds: Bounds<Pixels>, window: &mut Window) {
     let used = (value / 100.0 * GAUGE_MARKS as f32).round() as usize;
     for index in 0..GAUGE_MARKS {
         let height = if index % 5 == 0 { 9.0 } else { 6.0 };
         let colour = if index < used {
-            look::LABEL
+            palette.label
         } else {
-            look::HOVER
+            palette.hover
         };
         let mark = (index as f32 * 3.0, GRAPH_HEIGHT - height, THIN, height);
         paint_block(mark, colour, bounds, window);

@@ -1,5 +1,4 @@
 mod drawing;
-mod look;
 mod sound_bars;
 mod spotify;
 mod system_stats;
@@ -20,20 +19,19 @@ use drawing::{
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
     KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
-    Render, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
+    Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
     WindowControlArea, WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb,
     size,
 };
 use gpui_platform::application;
-use look::{bar_colour, outline_colour, status_colour};
 use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
-    ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
-    Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
-    Status, Track, close_sessions, colour_value, command_shell, default_name, grid_size, junctions,
-    key_bytes, rows_leave_room, runs, socket_path,
+    ControlServer, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree, Pending,
+    Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, Session, SessionConfig, SessionId,
+    SessionList, SessionSummary, Split, Status, Track, close_sessions, colour_value, command_shell,
+    default_name, grid_size, junctions, key_bytes, rows_leave_room, runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -71,7 +69,7 @@ fn terminal_cell_width(cx: &App) -> f32 {
     )
 }
 
-fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>) -> Div {
+fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>, palette: &Palette) -> Div {
     let map = PaneMap::new(tree, PANE_MAP_SIZE, SMALLEST_PANE_CELL, |session| {
         sessions
             .get(session)
@@ -84,14 +82,14 @@ fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>) -> Div {
             .flex_shrink_0()
             .w(px(width as f32))
             .h(px(height as f32))
-            .children(cells.into_iter().map(pane_cell)),
+            .children(cells.into_iter().map(|cell| pane_cell(cell, palette))),
         PaneMap::Single { status, panes } => div()
             .flex()
             .flex_shrink_0()
             .items_center()
             .gap_1()
             .child(
-                status_cell(status, SINGLE_CELL_WIDTH, height)
+                status_cell(status, SINGLE_CELL_WIDTH, height, palette)
                     .debug_selector(move || format!("map-single-{status}")),
             )
             .child(
@@ -103,14 +101,14 @@ fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>) -> Div {
     }
 }
 
-fn pane_cell(cell: PaneCell) -> Div {
+fn pane_cell(cell: PaneCell, palette: &Palette) -> Div {
     let PaneCell {
         pane,
         rect,
         status,
         waiting_count,
     } = cell;
-    status_cell(status, rect.columns, rect.rows)
+    status_cell(status, rect.columns, rect.rows, palette)
         .debug_selector(move || format!("map-cell-{pane}-{status}"))
         .absolute()
         .left(px(rect.column as f32))
@@ -121,13 +119,13 @@ fn pane_cell(cell: PaneCell) -> Div {
                 .debug_selector(move || name)
                 .text_size(px(8.))
                 .line_height(px(8.))
-                .text_color(rgb(look::CHROME))
+                .text_color(rgb(palette.chrome))
                 .child(count)
         }))
 }
 
-fn status_cell(status: Status, width: usize, height: usize) -> Div {
-    let colour = rgb(status_colour(status));
+fn status_cell(status: Status, width: usize, height: usize, palette: &Palette) -> Div {
+    let colour = rgb(palette.status(status));
     div()
         .flex()
         .flex_shrink_0()
@@ -144,7 +142,12 @@ fn status_cell(status: Status, width: usize, height: usize) -> Div {
         })
 }
 
-fn title_bar_button(name: &'static str, symbol: Div, action: impl Action + Clone) -> Div {
+fn title_bar_button(
+    name: &'static str,
+    symbol: Div,
+    action: impl Action + Clone,
+    palette: &Palette,
+) -> Div {
     div()
         .debug_selector(move || name.to_owned())
         .flex()
@@ -153,7 +156,7 @@ fn title_bar_button(name: &'static str, symbol: Div, action: impl Action + Clone
         .flex_shrink_0()
         .size(px(24.))
         .rounded_sm()
-        .hover(|style| style.bg(rgb(look::HOVER)))
+        .hover(|style| style.bg(rgb(palette.hover)))
         .on_mouse_down(
             MouseButton::Left,
             move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
@@ -164,20 +167,27 @@ fn title_bar_button(name: &'static str, symbol: Div, action: impl Action + Clone
         .child(symbol.debug_selector(move || format!("{name}-drawing")))
 }
 
+fn palette_names() -> Vec<String> {
+    PALETTES
+        .iter()
+        .map(|palette| palette.name.to_owned())
+        .collect()
+}
+
 fn id_label(session: SessionId) -> String {
     format!("{:02}", session.get())
 }
 
-fn status_dial(status: Status) -> impl IntoElement {
+fn status_dial(status: Status, palette: &Palette) -> impl IntoElement + use<> {
+    let colour = rgb(palette.status(status));
     canvas(
         |_, _, _| {},
-        move |bounds, _, window, _| paint_status_dial(status, bounds, window),
+        move |bounds, _, window, _| paint_status_dial(status, colour, bounds, window),
     )
     .size(px(DIAL_SIZE))
 }
 
-fn paint_status_dial(status: Status, bounds: Bounds<Pixels>, window: &mut Window) {
-    let colour = rgb(status_colour(status));
+fn paint_status_dial(status: Status, colour: Rgba, bounds: Bounds<Pixels>, window: &mut Window) {
     let centre = bounds.center();
     let radius = bounds.size.width / 2.0 - px(DIAL_STROKE);
     let radii = point(radius, radius);
@@ -309,6 +319,8 @@ struct Trestle {
     tracks: Receiver<Option<Track>>,
     track: Option<Track>,
     sound_bars: Rc<SoundBars>,
+    palette: &'static Palette,
+    saved_palette: SavedPalette,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     closing: Vec<JoinHandle<()>>,
@@ -327,6 +339,7 @@ impl Trestle {
         start_session: fn(SessionConfig) -> io::Result<Session>,
         requests: Receiver<Pending>,
         tracks: Receiver<Option<Track>>,
+        saved_palette: SavedPalette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -397,6 +410,8 @@ impl Trestle {
             tracks,
             track: None,
             sound_bars: Rc::new(SoundBars::new()),
+            palette: saved_palette.read(),
+            saved_palette,
             sessions,
             tabs,
             closing: Vec::new(),
@@ -558,6 +573,25 @@ impl Trestle {
                 self.close_session(*id, cx);
                 Reply::Done
             }
+            Request::Palette { name: None } => Reply::Palettes {
+                current: self.palette.name.to_owned(),
+                names: palette_names(),
+            },
+            Request::Palette { name: Some(name) } => self.choose_palette(name),
+        }
+    }
+
+    fn choose_palette(&mut self, name: &str) -> Reply {
+        let Some(palette) = Palette::named(name) else {
+            let names = palette_names().join(", ");
+            return Reply::Error(format!("no palette named '{name}'. Choose from: {names}"));
+        };
+        self.palette = palette;
+        match self.saved_palette.save(palette) {
+            Ok(()) => Reply::Done,
+            Err(error) => Reply::Error(format!(
+                "the window now uses {name}, but the choice was not saved: {error}"
+            )),
         }
     }
 
@@ -714,6 +748,7 @@ impl Trestle {
 
 impl Trestle {
     fn tab_row(&self, pane: &Pane, cx: &Context<Self>) -> Div {
+        let palette = self.palette;
         let pane_id = pane.id();
         let selected = pane.selected();
         let focused = self.selected_tab().map(PaneTree::focused) == Some(selected);
@@ -740,8 +775,8 @@ impl Trestle {
                     .pl_1p5()
                     .pr_0p5()
                     .border_r_1()
-                    .border_color(rgb(look::DIVIDER))
-                    .text_color(rgb(look::TEXT))
+                    .border_color(rgb(palette.divider))
+                    .text_color(rgb(palette.text))
                     .when(session == selected, |tab| {
                         tab.child(
                             div()
@@ -753,7 +788,7 @@ impl Trestle {
                                 .left_0()
                                 .w_full()
                                 .h(px(BAR_THICKNESS))
-                                .bg(rgb(bar_colour(focused))),
+                                .bg(rgb(palette.tab_bar(focused))),
                         )
                     })
                     .debug_selector(move || format!("pane-{pane_id}-tab-{index}"))
@@ -770,7 +805,7 @@ impl Trestle {
                             .debug_selector(move || format!("pane-{pane_id}-tab-id-{index}"))
                             .flex_shrink_0()
                             .text_size(px(10.))
-                            .text_color(rgb(look::ACCENT))
+                            .text_color(rgb(palette.accent))
                             .child(id_label(session)),
                     )
                     .child(
@@ -791,7 +826,7 @@ impl Trestle {
                                     .debug_selector(move || {
                                         format!("pane-{pane_id}-tab-status-{index}")
                                     })
-                                    .child(status_dial(entry.value().status())),
+                                    .child(status_dial(entry.value().status(), palette)),
                             )
                             .child(
                                 div()
@@ -800,7 +835,7 @@ impl Trestle {
                                     .justify_center()
                                     .size(px(16.))
                                     .rounded_sm()
-                                    .hover(|style| style.bg(rgb(look::HOVER)))
+                                    .hover(|style| style.bg(rgb(palette.hover)))
                                     .debug_selector(move || {
                                         format!("pane-{pane_id}-close-tab-{index}")
                                     })
@@ -813,7 +848,7 @@ impl Trestle {
                                             },
                                         ),
                                     )
-                                    .child(close_symbol().debug_selector(move || {
+                                    .child(close_symbol(palette).debug_selector(move || {
                                         format!("pane-{pane_id}-close-tab-{index}-drawing")
                                     })),
                             ),
@@ -826,7 +861,7 @@ impl Trestle {
             .flex_shrink_0()
             .size(px(20.))
             .rounded_sm()
-            .hover(|style| style.bg(rgb(look::HOVER)))
+            .hover(|style| style.bg(rgb(palette.hover)))
             .debug_selector(move || format!("pane-{pane_id}-new-tab"))
             .on_mouse_down(
                 MouseButton::Left,
@@ -838,7 +873,8 @@ impl Trestle {
                 }),
             )
             .child(
-                plus_symbol(9.0).debug_selector(move || format!("pane-{pane_id}-new-tab-drawing")),
+                plus_symbol(9.0, palette)
+                    .debug_selector(move || format!("pane-{pane_id}-new-tab-drawing")),
             );
         div()
             .flex()
@@ -847,7 +883,7 @@ impl Trestle {
             .w_full()
             .h(px(TAB_HEIGHT))
             .text_size(px(TAB_FONT_SIZE))
-            .bg(rgb(look::CHROME))
+            .bg(rgb(palette.chrome))
             .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
@@ -868,6 +904,7 @@ impl Trestle {
 
 impl Render for Trestle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
         let cell_width = terminal_cell_width(cx);
         let viewport = window.viewport_size();
         let sidebar_width = if self.tab_list_visible {
@@ -927,8 +964,8 @@ impl Render for Trestle {
                             .top(px(row as f32 * LINE_HEIGHT))
                             .w(px(cell_width))
                             .h(px(LINE_HEIGHT))
-                            .bg(rgb(colour_value(fg)))
-                            .text_color(rgb(colour_value(bg)))
+                            .bg(rgb(colour_value(fg, &palette.terminal)))
+                            .text_color(rgb(colour_value(bg, &palette.terminal)))
                             .child(character.to_string())
                     })
                 })
@@ -941,8 +978,8 @@ impl Render for Trestle {
                     .whitespace_nowrap()
                     .children(runs(row).into_iter().map(|run| {
                         div()
-                            .text_color(rgb(colour_value(run.fg)))
-                            .bg(rgb(colour_value(run.bg)))
+                            .text_color(rgb(colour_value(run.fg, &palette.terminal)))
+                            .bg(rgb(colour_value(run.bg, &palette.terminal)))
                             .child(run.text)
                     }))
             });
@@ -954,7 +991,7 @@ impl Render for Trestle {
                 .h(px(rect.rows as f32 * LINE_HEIGHT))
                 .overflow_hidden()
                 .border_1()
-                .border_color(rgb(outline_colour(focused)))
+                .border_color(rgb(palette.outline(focused)))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
@@ -974,7 +1011,7 @@ impl Render for Trestle {
         let pane_areas: Vec<_> = panes.iter().map(|(_, rect)| *rect).collect();
         let ticks = junctions(&pane_areas)
             .into_iter()
-            .map(|junction| tick(junction, cell_width, LINE_HEIGHT));
+            .map(|junction| tick(junction, cell_width, LINE_HEIGHT, palette));
         let selected_tab = self.tabs.selected().map(|entry| entry.id());
         let sidebar = self
             .tabs
@@ -991,9 +1028,9 @@ impl Render for Trestle {
                     .gap_2()
                     .px_2()
                     .py_1()
-                    .text_color(rgb(look::TEXT))
+                    .text_color(rgb(palette.text))
                     .when(selected_tab == Some(entry.id()), |row| {
-                        row.bg(rgb(look::SELECTED)).child(
+                        row.bg(rgb(palette.selected)).child(
                             div()
                                 .debug_selector(move || format!("vertical-tab-bar-{index}"))
                                 .absolute()
@@ -1001,7 +1038,7 @@ impl Render for Trestle {
                                 .left_0()
                                 .w(px(BAR_THICKNESS))
                                 .h_full()
-                                .bg(rgb(look::ACCENT)),
+                                .bg(rgb(palette.accent)),
                         )
                     })
                     .on_mouse_down(
@@ -1012,7 +1049,7 @@ impl Render for Trestle {
                         }),
                     )
                     .child(div().min_w_0().truncate().child(entry.name().to_owned()))
-                    .child(pane_map(entry.value(), &self.sessions))
+                    .child(pane_map(entry.value(), &self.sessions, palette))
             });
         let bridge_fits = rows_leave_room(
             self.tabs.entries().len(),
@@ -1026,7 +1063,7 @@ impl Render for Trestle {
             .flex_col()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
-            .bg(rgb(look::CHROME))
+            .bg(rgb(palette.chrome))
             .on_scroll(|_: &ScrollEvent, _: &mut Window, cx: &mut App| cx.stop_propagation())
             .child(
                 div()
@@ -1039,7 +1076,7 @@ impl Render for Trestle {
                     .track_scroll(&self.sidebar_scroll)
                     .children(sidebar),
             )
-            .when(bridge_fits, |panel| panel.child(bridge()));
+            .when(bridge_fits, |panel| panel.child(bridge(palette)));
         let title_bar_buttons = div()
             .id("title-bar-buttons")
             .flex()
@@ -1053,13 +1090,15 @@ impl Render for Trestle {
             .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
             .child(title_bar_button(
                 "title-tab-list-toggle",
-                toggle_symbol(),
+                toggle_symbol(palette),
                 ToggleTabList,
+                palette,
             ))
             .child(title_bar_button(
                 "title-new-vertical-tab",
-                plus_symbol(11.0),
+                plus_symbol(11.0, palette),
                 NewVerticalTab,
+                palette,
             ));
         let title_bar_needs =
             TRAFFIC_LIGHT_INSET + TITLE_BUTTONS_WIDTH + STATS_GAP + STATS_WIDTH + TITLE_BAR_PADDING;
@@ -1071,7 +1110,7 @@ impl Render for Trestle {
             .filter(|_| track_room >= TRACK_MIN_WIDTH)
             .map(|track| {
                 let max_width = track_room.min(TRACK_MAX_WIDTH);
-                track_view(track, max_width, Rc::clone(&self.sound_bars))
+                track_view(track, max_width, Rc::clone(&self.sound_bars), palette)
             });
         if track.is_none() {
             self.sound_bars.hide();
@@ -1083,7 +1122,7 @@ impl Render for Trestle {
             .justify_between()
             .pl(px(TRAFFIC_LIGHT_INSET))
             .pr(px(TITLE_BAR_PADDING))
-            .bg(rgb(look::CHROME))
+            .bg(rgb(palette.chrome))
             .window_control_area(WindowControlArea::Drag)
             .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                 if event.click_count == 2 {
@@ -1098,7 +1137,7 @@ impl Render for Trestle {
                         .items_center()
                         .gap(px(STATS_GAP))
                         .children(track)
-                        .child(stats_view(&self.stats)),
+                        .child(stats_view(&self.stats, palette)),
                 )
             });
         div()
@@ -1176,7 +1215,7 @@ impl Render for Trestle {
             .flex()
             .flex_col()
             .size_full()
-            .bg(rgb(look::SURFACE))
+            .bg(rgb(palette.surface))
             .font_family("Menlo")
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
@@ -1274,6 +1313,7 @@ fn main() {
             std::process::exit(1);
         }
     };
+    let saved_palette = SavedPalette::beside(&socket);
     application().run(move |cx: &mut App| {
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
@@ -1296,7 +1336,11 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Trestle::new(Session::spawn, requests, tracks, window, cx)),
+            |window, cx| {
+                cx.new(|cx| {
+                    Trestle::new(Session::spawn, requests, tracks, saved_palette, window, cx)
+                })
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -1441,15 +1485,35 @@ mod tests {
         open_window_playing(cx, start_session, requests, mpsc::channel().1)
     }
 
+    fn open_window_saving_in<'a>(
+        cx: &'a mut TestAppContext,
+        dir: &TestSocketDir,
+    ) -> (Entity<Trestle>, &'a mut VisualTestContext) {
+        let saved_palette = SavedPalette::beside(&dir.socket());
+        let (requests, tracks) = (mpsc::channel().1, mpsc::channel().1);
+        open_test_window(cx, start_test_shell, requests, tracks, saved_palette)
+    }
+
     fn open_window_playing(
         cx: &mut TestAppContext,
         start_session: fn(SessionConfig) -> io::Result<Session>,
         requests: Receiver<Pending>,
         tracks: Receiver<Option<Track>>,
     ) -> (Entity<Trestle>, &mut VisualTestContext) {
+        let nowhere = SavedPalette::beside(Path::new("/dev/null/trestle.sock"));
+        open_test_window(cx, start_session, requests, tracks, nowhere)
+    }
+
+    fn open_test_window(
+        cx: &mut TestAppContext,
+        start_session: fn(SessionConfig) -> io::Result<Session>,
+        requests: Receiver<Pending>,
+        tracks: Receiver<Option<Track>>,
+        saved_palette: SavedPalette,
+    ) -> (Entity<Trestle>, &mut VisualTestContext) {
         cx.update(bind_keys);
         let (view, cx) = cx.add_window_view(|window, cx| {
-            Trestle::new(start_session, requests, tracks, window, cx)
+            Trestle::new(start_session, requests, tracks, saved_palette, window, cx)
         });
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.run_until_parked();
@@ -2831,6 +2895,79 @@ mod tests {
         assert_eq!(listed, [(session, "sh")]);
     }
 
+    fn choose_palette(
+        view: &Entity<Trestle>,
+        cx: &mut VisualTestContext,
+        name: Option<&str>,
+    ) -> Reply {
+        let name = name.map(str::to_owned);
+        handle(view, cx, Request::Palette { name })
+    }
+
+    fn current_palette(view: &Entity<Trestle>, cx: &mut VisualTestContext) -> &'static str {
+        view.read_with(cx, |this, _| this.palette.name)
+    }
+
+    #[gpui::test]
+    fn choosing_a_palette_changes_the_window_and_the_list(cx: &mut TestAppContext) {
+        let dir = TestSocketDir::with_folder();
+        let (view, cx) = open_window_saving_in(cx, &dir);
+        for current in ["violet", "nord"] {
+            assert_eq!(choose_palette(&view, cx, Some(current)), Reply::Done);
+            assert_eq!(current_palette(&view, cx), current);
+            assert_eq!(
+                choose_palette(&view, cx, None),
+                Reply::Palettes {
+                    current: current.to_owned(),
+                    names: palette_names(),
+                }
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn an_unknown_palette_changes_nothing_and_the_error_lists_the_names(cx: &mut TestAppContext) {
+        let dir = TestSocketDir::with_folder();
+        let (view, cx) = open_window_saving_in(cx, &dir);
+        choose_palette(&view, cx, Some("nord"));
+
+        let Reply::Error(message) = choose_palette(&view, cx, Some("pink")) else {
+            panic!("expected an error");
+        };
+
+        assert!(message.contains("pink"), "{message}");
+        for palette in &PALETTES {
+            assert!(message.contains(palette.name), "{message}");
+        }
+        assert_eq!(current_palette(&view, cx), "nord");
+        assert_eq!(SavedPalette::beside(&dir.socket()).read().name, "nord");
+    }
+
+    #[gpui::test]
+    fn a_new_window_opens_in_the_palette_that_was_last_chosen(cx: &mut TestAppContext) {
+        let dir = TestSocketDir::with_folder();
+        let (view, window) = open_window_saving_in(cx, &dir);
+        assert_eq!(current_palette(&view, window), "violet");
+        choose_palette(&view, window, Some("gruvbox"));
+
+        let (view, window) = open_window_saving_in(cx, &dir);
+
+        assert_eq!(current_palette(&view, window), "gruvbox");
+    }
+
+    #[gpui::test]
+    fn a_choice_that_cannot_be_saved_still_changes_the_window(cx: &mut TestAppContext) {
+        let dir = TestSocketDir::new();
+        let (view, cx) = open_window_saving_in(cx, &dir);
+
+        let Reply::Error(message) = choose_palette(&view, cx, Some("nord")) else {
+            panic!("expected an error");
+        };
+
+        assert!(message.contains("not saved"), "{message}");
+        assert_eq!(current_palette(&view, cx), "nord");
+    }
+
     #[gpui::test]
     fn open_adds_a_background_tab_in_the_given_directory(cx: &mut TestAppContext) {
         let (view, cx) = open_window(cx);
@@ -3068,6 +3205,12 @@ mod tests {
             ));
             let _ = fs::remove_dir_all(&dir);
             Self(dir)
+        }
+
+        fn with_folder() -> Self {
+            let dir = Self::new();
+            fs::create_dir_all(&dir.0).expect("create the test folder");
+            dir
         }
 
         fn socket(&self) -> PathBuf {

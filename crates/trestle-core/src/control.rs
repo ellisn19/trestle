@@ -21,11 +21,13 @@ const LIST: u8 = 1;
 const OPEN: u8 = 2;
 const SEND: u8 = 3;
 const CLOSE: u8 = 4;
+const PALETTE: u8 = 5;
 
 const SESSIONS: u8 = 1;
 const OPENED: u8 = 2;
 const DONE: u8 = 3;
 const ERROR: u8 = 4;
+const PALETTES: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
@@ -41,12 +43,16 @@ pub enum Request {
     Close {
         id: SessionId,
     },
+    Palette {
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reply {
     Sessions(Vec<SessionSummary>),
     Opened(SessionId),
+    Palettes { current: String, names: Vec<String> },
     Done,
     Error(String),
 }
@@ -120,6 +126,10 @@ impl Request {
                 writer.byte(CLOSE);
                 writer.id(*id)?;
             }
+            Request::Palette { name } => {
+                writer.byte(PALETTE);
+                writer.optional_text(name.as_deref())?;
+            }
         }
         writer.into_frame()
     }
@@ -137,6 +147,9 @@ impl Request {
                 text: reader.text()?,
             },
             CLOSE => Request::Close { id: reader.id()? },
+            PALETTE => Request::Palette {
+                name: reader.optional_text()?,
+            },
             kind => return Err(ProtocolError::UnknownKind(kind)),
         };
         reader.finish()?;
@@ -159,6 +172,13 @@ impl Reply {
             Reply::Opened(id) => {
                 writer.byte(OPENED);
                 writer.id(*id)?;
+            }
+            Reply::Palettes { current, names } => {
+                writer.byte(PALETTES);
+                writer.text(current)?;
+                for name in names {
+                    writer.text(name)?;
+                }
             }
             Reply::Done => writer.byte(DONE),
             Reply::Error(text) => {
@@ -184,6 +204,14 @@ impl Reply {
                 Reply::Sessions(sessions)
             }
             OPENED => Reply::Opened(reader.id()?),
+            PALETTES => {
+                let current = reader.text()?;
+                let mut names = Vec::new();
+                while !reader.is_empty() {
+                    names.push(reader.text()?);
+                }
+                Reply::Palettes { current, names }
+            }
             DONE => Reply::Done,
             ERROR => Reply::Error(reader.text()?),
             kind => return Err(ProtocolError::UnknownKind(kind)),
@@ -388,6 +416,22 @@ mod tests {
     #[test]
     fn close_request_round_trips() {
         assert_request_round_trips(Request::Close { id: id(12) });
+    }
+
+    #[test]
+    fn palette_request_round_trips_with_and_without_a_name() {
+        assert_request_round_trips(Request::Palette { name: None });
+        assert_request_round_trips(Request::Palette {
+            name: Some("tokyo-night".to_owned()),
+        });
+    }
+
+    #[test]
+    fn palettes_reply_round_trips() {
+        assert_reply_round_trips(Reply::Palettes {
+            current: "nord".to_owned(),
+            names: vec!["violet".to_owned(), "nord".to_owned()],
+        });
     }
 
     #[test]
