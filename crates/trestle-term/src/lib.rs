@@ -7,7 +7,7 @@ mod session;
 
 pub use control::{ControlError, ControlServer, Pending};
 pub use input::{Key, key_bytes};
-pub use render::{Run, colour_value, grid_size, runs};
+pub use render::{Cell, Run, Style, colour_value, grid_size, runs};
 
 pub use alacritty_terminal::term::{Config, Term};
 pub use alacritty_terminal::tty::Shell;

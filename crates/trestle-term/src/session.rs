@@ -17,13 +17,13 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point};
 use alacritty_terminal::selection::Selection;
 use alacritty_terminal::sync::FairMutex;
-use alacritty_terminal::term::cell::{Cell, Flags};
+use alacritty_terminal::term::cell::{Cell as GridCell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
 use crate::input::paste_bytes;
-use crate::render::colour_value;
+use crate::render::{Cell, Style, colour_value, is_line_or_block};
 use crate::selection::{CellPoint, SelectionUnit, selected_text};
 
 const LINES: usize = 24;
@@ -88,11 +88,31 @@ impl EventListener for Events {
     }
 }
 
-fn colours(cell: &Cell) -> (Color, Color) {
-    if cell.flags.contains(Flags::INVERSE) {
+fn drawn_cell(cell: &GridCell) -> Cell {
+    let (text, background) = if cell.flags.contains(Flags::INVERSE) {
         (cell.bg, cell.fg)
     } else {
         (cell.fg, cell.bg)
+    };
+    let columns = if cell.flags.contains(Flags::WIDE_CHAR) {
+        2
+    } else if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+        0
+    } else {
+        1
+    };
+    let has_faces = !is_line_or_block(cell.c);
+    Cell {
+        character: if cell.c == '\t' { ' ' } else { cell.c },
+        marks: cell.zerowidth().unwrap_or_default().to_vec(),
+        columns,
+        style: Style {
+            text,
+            background,
+            bold: has_faces && cell.flags.contains(Flags::BOLD),
+            italic: has_faces && cell.flags.contains(Flags::ITALIC),
+            underlined: cell.flags.intersects(Flags::ALL_UNDERLINES),
+        },
     }
 }
 
@@ -357,17 +377,21 @@ impl Session {
             term.grid().display_offset(),
             term.screen_lines(),
         )?;
-        Some((row, point.column.0))
+        let line = &term.grid()[point.line];
+        let column = point.column.0;
+        let wide_start = column.checked_sub(1).filter(|before| {
+            line[point.column].flags.contains(Flags::WIDE_CHAR_SPACER)
+                && line[Column(*before)].flags.contains(Flags::WIDE_CHAR)
+        });
+        Some((row, wide_start.unwrap_or(column)))
     }
 
-    pub fn cell(&self, line: usize, column: usize) -> (char, Color, Color) {
+    pub fn cell(&self, line: usize, column: usize) -> Cell {
         let term = self.term.lock();
-        let cell = &term.grid()[visible_line(&term, line)][Column(column)];
-        let (fg, bg) = colours(cell);
-        (cell.c, fg, bg)
+        drawn_cell(&term.grid()[visible_line(&term, line)][Column(column)])
     }
 
-    pub fn rows(&self, palette: &Palette) -> Vec<Vec<(char, Color, Color)>> {
+    pub fn rows(&self, palette: &Palette) -> Vec<Vec<Cell>> {
         let term = self.term.lock();
         let grid = term.grid();
         let selection = term
@@ -381,14 +405,17 @@ impl Session {
                 (0..term.columns())
                     .map(|column| {
                         let point = Point::new(visible_line(&term, line), Column(column));
-                        let cell = &grid[point];
-                        let selected = selection.is_some_and(|range| range.contains(point));
-                        let (fg, bg) = if selected {
-                            (selected_colour(cell.fg, palette), highlight)
-                        } else {
-                            colours(cell)
-                        };
-                        (cell.c, fg, bg)
+                        let mut cell = drawn_cell(&grid[point]);
+                        let second_half = Point::new(point.line, point.column + 1);
+                        let selected = selection.is_some_and(|range| {
+                            range.contains(point)
+                                || cell.columns == 2 && range.contains(second_half)
+                        });
+                        if selected {
+                            cell.style.text = selected_colour(grid[point].fg, palette);
+                            cell.style.background = highlight;
+                        }
+                        cell
                     })
                     .collect()
             })

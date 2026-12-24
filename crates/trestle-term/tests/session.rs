@@ -8,7 +8,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use trestle_term::{
-    Color, NamedColor, Session, SessionConfig, Shell, Status, close_sessions, command_shell,
+    Color, DEFAULT_PALETTE, NamedColor, Session, SessionConfig, Shell, Status, close_sessions,
+    command_shell,
 };
 
 struct TestHome(PathBuf);
@@ -153,8 +154,11 @@ fn colour_output_is_kept_in_the_grid() {
 
     wait_for_marker(&session, "TRESTLE_DONE_3");
 
-    let (character, fg, _) = session.cell(0, 0);
-    assert_eq!((character, fg), ('r', Color::Named(NamedColor::Red)));
+    let cell = session.cell(0, 0);
+    assert_eq!(
+        (cell.character, cell.style.text),
+        ('r', Color::Named(NamedColor::Red))
+    );
 }
 
 #[test]
@@ -170,14 +174,98 @@ fn inverse_video_swaps_foreground_and_background() {
 
     wait_for_marker(&session, "TRESTLE_DONE_10");
 
-    assert_eq!(
-        session.cell(0, 0),
-        (
-            'X',
-            Color::Named(NamedColor::Background),
-            Color::Named(NamedColor::Foreground)
-        )
+    let cell = session.cell(0, 0);
+    assert_eq!(cell.character, 'X');
+    assert_eq!(cell.style.text, Color::Named(NamedColor::Background));
+    assert_eq!(cell.style.background, Color::Named(NamedColor::Foreground));
+}
+
+fn printed(text: &str) -> (TestHome, Session) {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(
+            &home,
+            &format!("printf '{text}'; echo; echo TRESTLE_DONE_20; cat"),
+        ),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+    wait_for_marker(&session, "TRESTLE_DONE_20");
+    (home, session)
+}
+
+#[test]
+fn cells_keep_bold_italic_and_every_kind_of_underline() {
+    let (_home, session) = printed(
+        "p\\033[1mb\\033[0;3mi\\033[0;4mu\\033[0;1;3;4ma\\033[0;4:2m2\\033[4:3m3\\033[4:4m4\\033[4:5m5\\033[0m",
     );
+
+    let styles: Vec<_> = session.rows(DEFAULT_PALETTE)[0][..9]
+        .iter()
+        .map(|cell| {
+            let style = cell.style;
+            (cell.character, style.bold, style.italic, style.underlined)
+        })
+        .collect();
+
+    assert_eq!(
+        styles,
+        [
+            ('p', false, false, false),
+            ('b', true, false, false),
+            ('i', false, true, false),
+            ('u', false, false, true),
+            ('a', true, true, true),
+            ('2', false, false, true),
+            ('3', false, false, true),
+            ('4', false, false, true),
+            ('5', false, false, true),
+        ]
+    );
+}
+
+#[test]
+fn cells_know_their_columns_and_combining_marks() {
+    let (_home, session) = printed("中e\\314\\201\\tx");
+
+    let row = &session.rows(DEFAULT_PALETTE)[0];
+    let columns: Vec<_> = row[..4].iter().map(|cell| cell.columns).collect();
+    assert_eq!(columns, [2, 0, 1, 1]);
+    assert_eq!(
+        (row[2].character, &row[2].marks[..]),
+        ('e', &['\u{301}'][..])
+    );
+    assert_eq!((row[3].character, row[8].character), (' ', 'x'));
+}
+
+fn wait_for_cursor(script: &str, expected: (usize, usize)) {
+    let home = TestHome::new();
+    let session = Session::spawn(SessionConfig {
+        name: "test".to_owned(),
+        command: sh(&home, &format!("echo; printf '{script}'; cat")),
+        working_directory: None,
+        env: HashMap::new(),
+    })
+    .expect("spawn session");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while session.cursor() != Some(expected) {
+        let cursor = session.cursor();
+        assert!(Instant::now() < deadline, "the cursor is at {cursor:?}");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_cursor_on_the_second_half_of_a_wide_character_is_at_its_start() {
+    wait_for_cursor("a中\\033[3G", (1, 1));
+}
+
+#[test]
+fn a_cursor_on_half_of_a_broken_wide_character_stays_in_its_column() {
+    wait_for_cursor("\\n中b\\033[1G\\033[P", (2, 0));
+    wait_for_cursor("\\na中b\\033[2G\\033[P", (2, 1));
 }
 
 #[test]

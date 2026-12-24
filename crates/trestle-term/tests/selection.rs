@@ -235,17 +235,52 @@ fn only_selected_cells_are_highlighted() {
 
     let after = session.rows(DEFAULT_PALETTE);
     let selected = &after[0][1..=5];
-    for (character, _, background) in selected {
-        let background = colour_value(*background, &DEFAULT_PALETTE.terminal);
-        assert_eq!(background, DEFAULT_PALETTE.selection, "{character}");
+    for cell in selected {
+        let background = colour_value(cell.style.background, &DEFAULT_PALETTE.terminal);
+        assert_eq!(background, DEFAULT_PALETTE.selection, "{cell:?}");
     }
-    let text: Vec<Color> = selected.iter().map(|(_, text, _)| *text).collect();
+    let text: Vec<Color> = selected.iter().map(|cell| cell.style.text).collect();
     let yellow = Color::Named(NamedColor::Yellow);
     let default = Color::Named(NamedColor::Foreground);
     assert_eq!(text, [default, yellow, yellow, yellow, yellow]);
     assert_eq!(after[0][0], before[0][0]);
     assert_eq!(after[0][6..], before[0][6..]);
     assert_eq!(after[1..], before[1..]);
+}
+
+#[test]
+fn a_wide_character_selected_by_its_second_half_is_highlighted() {
+    let mut session = session(40, "printf 'a\\344\\270\\255b READY'; cat");
+    wait_for(&session, "READY");
+    select(
+        &mut session,
+        left(0, 2),
+        right(0, 2),
+        SelectionUnit::Character,
+    );
+
+    assert_eq!(selected(&session).as_deref(), Some("中"));
+    let row = &session.rows(DEFAULT_PALETTE)[0];
+    let highlighted = [0, 1, 3].map(|column: usize| {
+        let background = row[column].style.background;
+        colour_value(background, &DEFAULT_PALETTE.terminal) == DEFAULT_PALETTE.selection
+    });
+    assert_eq!(highlighted, [false, true, false]);
+}
+
+#[test]
+fn selected_text_keeps_its_style() {
+    let mut session = session(40, "printf '\\033[1;3;4mab\\033[0m READY'; cat");
+    wait_for(&session, "READY");
+    select(
+        &mut session,
+        left(0, 0),
+        right(0, 0),
+        SelectionUnit::Character,
+    );
+
+    let style = session.rows(DEFAULT_PALETTE)[0][0].style;
+    assert!(style.bold && style.italic && style.underlined);
 }
 
 #[test]
@@ -261,8 +296,11 @@ fn selected_text_can_be_read_in_every_standard_colour_and_palette() {
     );
 
     for palette in &PALETTES {
-        for (index, (_, text, _)) in session.rows(palette)[0][..16].iter().enumerate() {
-            let contrast = contrast(colour_value(*text, &palette.terminal), palette.selection);
+        for (index, cell) in session.rows(palette)[0][..16].iter().enumerate() {
+            let contrast = contrast(
+                colour_value(cell.style.text, &palette.terminal),
+                palette.selection,
+            );
             assert!(contrast >= 2.0, "{} {index}: {contrast}", palette.name);
         }
     }

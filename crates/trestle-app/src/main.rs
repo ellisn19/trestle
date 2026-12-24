@@ -6,6 +6,7 @@ mod window_drag;
 
 use std::collections::HashMap;
 use std::io;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
@@ -13,8 +14,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use drawing::{
-    BRIDGE_HEIGHT, STATS_WIDTH, bridge, close_symbol, paint_shape, plus_symbol, stats_view, tick,
-    toggle_symbol, track_view,
+    BRIDGE_HEIGHT, STATS_WIDTH, bridge, close_symbol, paint_shape, plus_symbol, screen, stats_view,
+    tick, toggle_symbol, track_view,
 };
 use gpui::{
     Action, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, HoverListenerMode,
@@ -31,12 +32,13 @@ use trestle_term::{
     CellPoint, ControlServer, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree,
     Pending, Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, SelectionUnit, Session,
     SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, Track, close_sessions,
-    colour_value, command_shell, default_name, grid_size, junctions, key_bytes, rows_leave_room,
-    runs, socket_path,
+    command_shell, default_name, grid_size, junctions, key_bytes, rows_leave_room, runs,
+    socket_path,
 };
 use window_drag::set_window_draggable;
 
 const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
+const TERMINAL_FONT: &str = "Menlo";
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const SIDEBAR_WIDTH: f32 = 160.0;
@@ -62,7 +64,7 @@ const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
 fn terminal_cell_width(cx: &App) -> f32 {
     let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&font("Menlo"));
+    let font_id = text_system.resolve_font(&font(TERMINAL_FONT));
     f32::from(
         text_system
             .ch_advance(font_id, px(FONT_SIZE))
@@ -1042,40 +1044,23 @@ impl Render for Trestle {
             let session_id = *id;
             let focused = focused_pane == Some(session_id);
             let terminal = rect.below_tabs();
-            let screen = self
+            let screen_rows = self
                 .sessions
                 .get(session_id)
                 .map(|session| session.rows(palette))
                 .unwrap_or_default();
-            let cursor_cell = if focused {
-                self.sessions.get(session_id).and_then(|session| {
-                    session.cursor().map(|(row, column)| {
-                        let (character, fg, bg) = session.cell(row, column);
-                        div()
-                            .absolute()
-                            .left(px(column as f32 * cell_width))
-                            .top(px(row as f32 * LINE_HEIGHT))
-                            .w(px(cell_width))
-                            .h(px(LINE_HEIGHT))
-                            .bg(rgb(colour_value(fg, &palette.terminal)))
-                            .text_color(rgb(colour_value(bg, &palette.terminal)))
-                            .child(character.to_string())
-                    })
-                })
-            } else {
-                None
-            };
-            let rows = screen.into_iter().map(|row| {
-                div()
-                    .flex()
-                    .whitespace_nowrap()
-                    .children(runs(row).into_iter().map(|run| {
-                        div()
-                            .text_color(rgb(colour_value(run.fg, &palette.terminal)))
-                            .bg(rgb(colour_value(run.bg, &palette.terminal)))
-                            .child(run.text)
-                    }))
-            });
+            let cursor = self
+                .sessions
+                .get(session_id)
+                .filter(|_| focused)
+                .and_then(|session| {
+                    let (row, column) = session.cursor()?;
+                    let mut run = session.cell(row, column).at(column);
+                    let style = &mut run.style;
+                    mem::swap(&mut style.text, &mut style.background);
+                    Some((row, run))
+                });
+            let rows = screen_rows.into_iter().map(runs).collect();
             div()
                 .absolute()
                 .left(px(rect.column as f32 * cell_width))
@@ -1097,8 +1082,7 @@ impl Render for Trestle {
                     div()
                         .debug_selector(move || format!("pane-{session_id}-screen"))
                         .relative()
-                        .children(rows)
-                        .children(cursor_cell)
+                        .child(screen(rows, cursor, cell_width, palette))
                         .child(selection_area(
                             cx.entity(),
                             session_id,
@@ -1330,7 +1314,7 @@ impl Render for Trestle {
             .flex_col()
             .size_full()
             .bg(rgb(palette.surface))
-            .font_family("Menlo")
+            .font_family(TERMINAL_FONT)
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
             .child(toolbar)
