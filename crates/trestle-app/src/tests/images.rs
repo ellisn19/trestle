@@ -41,14 +41,28 @@ impl Image {
         self.colours[row * self.width + column]
     }
 
-    fn shows(&self, area: &Area, colour: u32) -> bool {
+    fn extent(&self, area: &Area, colour: u32) -> Option<Area> {
+        let step = 1.0 / self.scale;
         let steps = |length: f32| 0..(length * self.scale) as usize;
-        steps(area.height).any(|row| {
-            steps(area.width).any(|column| {
-                let (x, y) = (column as f32 / self.scale, row as f32 / self.scale);
-                self.at(area.x + x, area.y + y) == colour
-            })
+        let places: Vec<(f32, f32)> = steps(area.height)
+            .flat_map(|row| steps(area.width).map(move |column| (column, row)))
+            .map(|(column, row)| (area.x + column as f32 * step, area.y + row as f32 * step))
+            .filter(|(x, y)| self.at(*x, *y) == colour)
+            .collect();
+        let left = places.iter().map(|place| place.0).reduce(f32::min)?;
+        let right = places.iter().map(|place| place.0).reduce(f32::max)?;
+        let top = places.iter().map(|place| place.1).reduce(f32::min)?;
+        let bottom = places.iter().map(|place| place.1).reduce(f32::max)?;
+        Some(Area {
+            x: left,
+            y: top,
+            width: right - left + step,
+            height: bottom - top + step,
         })
+    }
+
+    fn shows(&self, area: &Area, colour: u32) -> bool {
+        self.extent(area, colour).is_some()
     }
 }
 
@@ -125,6 +139,32 @@ impl DrawnWindow {
             width: columns.len() as f32 * cell_width,
             height: LINE_HEIGHT,
         }
+    }
+
+    fn panes(&mut self) -> Vec<(SessionId, Area)> {
+        let cell_width = self.cx.update(|cx| terminal_cell_width(cx));
+        self.image();
+        let panes = self.update(|this| {
+            let tree = this.selected_tab().expect("a tab is selected");
+            tree.layout(this.grid.0, this.grid.1)
+        });
+        let area = |rect: Rect| Area {
+            x: PANES_LEFT + rect.column as f32 * cell_width,
+            y: PANES_TOP + rect.row as f32 * LINE_HEIGHT,
+            width: rect.columns as f32 * cell_width,
+            height: rect.rows as f32 * LINE_HEIGHT,
+        };
+        panes
+            .into_iter()
+            .map(|(id, rect)| (id, area(rect)))
+            .collect()
+    }
+
+    fn wait_for_status(&mut self, session: SessionId, status: Status) {
+        self.wait_until(|this| {
+            let session = this.sessions.get(session);
+            session.is_some_and(|session| session.status() == status)
+        });
     }
 
     fn image(&mut self) -> Image {
@@ -220,5 +260,104 @@ fn text_inverse_text_selected_text_and_the_cursor_are_drawn_in_every_palette() {
             );
         }
         assert_eq!(colour_at(&cursor), text, "{name}: cursor");
+    }
+}
+
+#[test]
+fn only_the_focused_pane_has_an_outline_and_a_bright_tab_bar() {
+    let mut drawn = DrawnWindow::open();
+    drawn.update(|this| this.split_focused(Split::Vertical));
+    let panes = drawn.panes();
+    assert_eq!(panes.len(), 2);
+
+    for (focused, _) in &panes {
+        drawn.update(|this| this.focus_session(*focused));
+        for palette in &PALETTES {
+            drawn.update(|this| this.palette = palette);
+            let image = drawn.image();
+            for (pane, area) in &panes {
+                let (outline, bar) = if pane == focused {
+                    (palette.line, palette.accent)
+                } else {
+                    (palette.surface, palette.line)
+                };
+                let name = palette.name;
+                let left_edge = image.at(area.x + 0.5, area.centre().1);
+                assert_eq!(left_edge, outline, "{name}: outline of {pane}");
+                let tab_bar = image.at(area.x + 10.0, area.y + 2.0);
+                assert_eq!(tab_bar, bar, "{name}: tab bar of {pane}");
+            }
+        }
+    }
+}
+
+#[test]
+fn each_status_has_its_own_mark_on_the_tab_and_in_the_sidebar() {
+    let mut drawn = DrawnWindow::open();
+    let session = drawn.focused();
+    let tab = Area {
+        x: PANES_LEFT + 1.0,
+        y: PANES_TOP + 1.0 + BAR_THICKNESS,
+        width: 80.0,
+        height: TAB_HEIGHT - BAR_THICKNESS,
+    };
+    let sidebar_row = Area {
+        x: SIDEBAR_WIDTH / 2.0,
+        y: PANES_TOP,
+        width: SIDEBAR_WIDTH / 2.0,
+        height: SIDEBAR_ROW_HEIGHT,
+    };
+
+    for (keys, status, colour) in [
+        ("", Status::WaitingForInput, DEFAULT_PALETTE.waiting),
+        ("sleep 60\r", Status::Running, DEFAULT_PALETTE.running),
+        ("\x03exit\r", Status::Finished, DEFAULT_PALETTE.finished),
+    ] {
+        drawn.update(|this| {
+            let session = this.focused_session().expect("a pane has the focus");
+            session.send_input(keys.as_bytes());
+        });
+        drawn.wait_for_status(session, status);
+        let image = drawn.image();
+        let marked = |area: &Area, right: f32, down: f32| {
+            let (x, y) = area.centre();
+            image.at(x + right, y + down) == colour
+        };
+
+        let dial = image.extent(&tab, colour).expect("the tab has a dial");
+        let (x, y) = dial.centre();
+        let inside_ring = Area {
+            x: x - 1.5,
+            y: y - 1.5,
+            width: 3.0,
+            height: 3.0,
+        };
+        assert!(image.shows(&inside_ring, colour), "{status:?}");
+        let quarter_filled = marked(&dial, 1.75, -1.75);
+        let has_two_bars = marked(&dial, -1.0, 0.0) && !marked(&dial, 0.0, 0.0);
+        assert_eq!(quarter_filled, status == Status::Running, "{status:?}");
+        assert_eq!(
+            has_two_bars,
+            status == Status::WaitingForInput,
+            "{status:?}"
+        );
+
+        let cell = image
+            .extent(&sidebar_row, colour)
+            .expect("the row has a cell");
+        assert!(
+            image.at(cell.x + 0.5, cell.centre().1) == colour,
+            "{status:?}"
+        );
+        assert_eq!(
+            marked(&cell, 0.0, 0.0),
+            status != Status::Finished,
+            "{status:?}"
+        );
+        assert_eq!(
+            marked(&cell, 6.0, 0.0),
+            status == Status::WaitingForInput,
+            "{status:?}"
+        );
     }
 }
