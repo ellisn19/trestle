@@ -1,4 +1,5 @@
 use super::*;
+use crate::input::Quit;
 use std::cell::Cell;
 use std::process::Command;
 

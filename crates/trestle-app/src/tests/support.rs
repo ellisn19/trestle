@@ -1,4 +1,5 @@
 use super::*;
+use gpui::Keystroke;
 use trestle_term::Shell;
 
 pub fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {

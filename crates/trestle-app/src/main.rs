@@ -1,4 +1,5 @@
 mod drawing;
+mod input;
 mod sound_bars;
 mod spotify;
 mod system_stats;
@@ -18,22 +19,21 @@ use drawing::{
     tick, toggle_symbol, track_view,
 };
 use gpui::{
-    Action, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, HoverListenerMode,
-    IntoElement, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, OsAction, PathBuilder, Pixels, Point, Render, Rgba, ScrollDelta,
-    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, Div, Entity, FocusHandle, HoverListenerMode, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render,
+    Rgba, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
+use input::{NewVerticalTab, ToggleTabList, bind_keys, handle_input, set_up_menu};
 use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
-    CellPoint, ControlServer, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree,
+    CellPoint, ControlServer, Direction, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree,
     Pending, Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, SelectionUnit, Session,
     SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, Track, close_sessions,
-    command_shell, default_name, grid_size, junctions, key_bytes, rows_leave_room, runs,
-    socket_path,
+    command_shell, default_name, grid_size, junctions, rows_leave_room, runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -280,39 +280,6 @@ fn paint_status_dial(status: Status, colour: Rgba, bounds: Bounds<Pixels>, windo
     }
 }
 
-fn key_from_keystroke(keystroke: &Keystroke) -> Option<Key> {
-    let modifiers = keystroke.modifiers;
-    if modifiers.platform {
-        return None;
-    }
-    let key = match keystroke.key.as_str() {
-        "enter" => Key::Enter,
-        "backspace" => Key::Backspace,
-        "tab" if modifiers.shift => Key::BackTab,
-        "tab" => Key::Tab,
-        "escape" => Key::Escape,
-        "delete" => Key::Delete,
-        "home" => Key::Home,
-        "end" => Key::End,
-        "pageup" => Key::PageUp,
-        "pagedown" => Key::PageDown,
-        "up" => Key::Up,
-        "down" => Key::Down,
-        "left" => Key::Left,
-        "right" => Key::Right,
-        "space" if modifiers.control => Key::Ctrl(' '),
-        "[" if modifiers.control => Key::Ctrl('['),
-        name if modifiers.control
-            && name.len() == 1
-            && name.as_bytes()[0].is_ascii_alphabetic() =>
-        {
-            Key::Ctrl(char::from(name.as_bytes()[0]))
-        }
-        _ => Key::Text(keystroke.key_char.clone()?),
-    };
-    Some(key)
-}
-
 fn session_config(id: SessionId, cwd: Option<&str>, command: Option<&str>) -> SessionConfig {
     let shell = std::env::var("SHELL").unwrap_or_default();
     SessionConfig {
@@ -325,40 +292,6 @@ fn session_config(id: SessionId, cwd: Option<&str>, command: Option<&str>) -> Se
 
 fn unknown_session(id: SessionId) -> Reply {
     Reply::Error(format!("no session with id {id}"))
-}
-
-actions!(
-    trestle,
-    [
-        NewTab,
-        NewVerticalTab,
-        CloseTab,
-        CloseVerticalTab,
-        SplitVertical,
-        SplitHorizontal,
-        ToggleTabList,
-        CopySelection,
-        PasteText,
-        Quit
-    ]
-);
-
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = trestle, no_json)]
-struct SelectVerticalTab {
-    index: usize,
-}
-
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = trestle, no_json)]
-struct SelectTab {
-    index: usize,
-}
-
-#[derive(Clone, PartialEq, Debug, Action)]
-#[action(namespace = trestle, no_json)]
-struct FocusPane {
-    direction: Direction,
 }
 
 #[derive(Default)]
@@ -1223,93 +1156,7 @@ impl Render for Trestle {
                         .child(stats_view(&self.stats, palette)),
                 )
             });
-        div()
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
-                this.new_tab();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &NewVerticalTab, _window, cx| {
-                this.new_vertical_tab();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &CloseTab, _window, cx| {
-                if let Some(focused) = this.selected_tab().map(PaneTree::focused) {
-                    this.close_session(focused, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &CloseVerticalTab, _window, cx| {
-                if let Some(tab) = this.tabs.selected().map(|entry| entry.id()) {
-                    this.close_tab(tab, cx);
-                }
-            }))
-            .on_action(cx.listener(|this, action: &SelectTab, _window, cx| {
-                this.select_tab(action.index);
-                cx.notify();
-            }))
-            .on_action(
-                cx.listener(|this, action: &SelectVerticalTab, _window, cx| {
-                    this.select_vertical_tab(action.index);
-                    cx.notify();
-                }),
-            )
-            .on_action(cx.listener(|this, _: &ToggleTabList, _window, cx| {
-                this.toggle_tab_list();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &SplitVertical, _window, cx| {
-                this.split_focused(Split::Vertical);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &SplitHorizontal, _window, cx| {
-                this.split_focused(Split::Horizontal);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, action: &FocusPane, _window, cx| {
-                this.move_focus(action.direction);
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &CopySelection, _window, cx| {
-                if let Some(text) = this.selected_text() {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                }
-            }))
-            .on_action(cx.listener(|this, _: &PasteText, _window, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
-                    && let Some(session) = this.focused_session()
-                {
-                    session.paste(&text);
-                    this.clear_selection();
-                    cx.notify();
-                }
-            }))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
-                let Some(session) = this.focused_session() else {
-                    return;
-                };
-                if let Some(bytes) = key_from_keystroke(&event.keystroke)
-                    .and_then(|key| key_bytes(key, session.application_cursor()))
-                {
-                    session.send_input(&bytes);
-                    this.clear_selection();
-                    cx.notify();
-                }
-            }))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _window, cx| {
-                let lines = match event.delta {
-                    ScrollDelta::Lines(delta) => delta.y,
-                    ScrollDelta::Pixels(delta) => f32::from(delta.y) / LINE_HEIGHT,
-                };
-                this.scroll_remainder += lines;
-                let whole = this.scroll_remainder.trunc();
-                this.scroll_remainder -= whole;
-                if whole != 0.0 {
-                    if let Some(session) = this.focused_session() {
-                        session.scroll(whole as i32);
-                    }
-                    cx.notify();
-                }
-            }))
+        handle_input(div().track_focus(&self.focus_handle), cx)
             .flex()
             .flex_col()
             .size_full()
@@ -1334,76 +1181,6 @@ impl Render for Trestle {
                     ),
             )
     }
-}
-
-fn bind_keys(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-t", NewTab, None),
-        KeyBinding::new("cmd-n", NewVerticalTab, None),
-        KeyBinding::new("cmd-w", CloseTab, None),
-        KeyBinding::new("cmd-shift-w", CloseVerticalTab, None),
-        KeyBinding::new("cmd-d", SplitVertical, None),
-        KeyBinding::new("cmd-c", CopySelection, None),
-        KeyBinding::new("cmd-v", PasteText, None),
-        KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
-        KeyBinding::new(
-            "cmd-alt-left",
-            FocusPane {
-                direction: Direction::Left,
-            },
-            None,
-        ),
-        KeyBinding::new(
-            "cmd-alt-right",
-            FocusPane {
-                direction: Direction::Right,
-            },
-            None,
-        ),
-        KeyBinding::new(
-            "cmd-alt-up",
-            FocusPane {
-                direction: Direction::Up,
-            },
-            None,
-        ),
-        KeyBinding::new(
-            "cmd-alt-down",
-            FocusPane {
-                direction: Direction::Down,
-            },
-            None,
-        ),
-    ]);
-    cx.bind_keys(
-        [
-            "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectVerticalTab { index }, None)),
-    );
-    cx.bind_keys(
-        [
-            "ctrl-1", "ctrl-2", "ctrl-3", "ctrl-4", "ctrl-5", "ctrl-6", "ctrl-7", "ctrl-8",
-            "ctrl-9",
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, keystroke)| KeyBinding::new(keystroke, SelectTab { index }, None)),
-    );
-}
-
-fn set_up_menu(cx: &mut App) {
-    cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus([
-        Menu::new("Trestle").items([MenuItem::action("Quit Trestle", Quit)]),
-        Menu::new("Edit").items([
-            MenuItem::os_action("Copy", CopySelection, OsAction::Copy),
-            MenuItem::os_action("Paste", PasteText, OsAction::Paste),
-        ]),
-    ]);
 }
 
 fn main() {
