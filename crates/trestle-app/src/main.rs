@@ -17,9 +17,9 @@ use drawing::{
     toggle_symbol, track_view,
 };
 use gpui::{
-    Action, App, Bounds, Context, Div, Entity, FocusHandle, HoverListenerMode, IntoElement,
-    KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, Rgba, ScrollDelta,
+    Action, App, Bounds, ClipboardItem, Context, Div, Entity, FocusHandle, HoverListenerMode,
+    IntoElement, KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, OsAction, PathBuilder, Pixels, Point, Render, Rgba, ScrollDelta,
     ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
     WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
@@ -335,6 +335,8 @@ actions!(
         SplitVertical,
         SplitHorizontal,
         ToggleTabList,
+        CopySelection,
+        PasteText,
         Quit
     ]
 );
@@ -576,6 +578,14 @@ impl Trestle {
         }
     }
 
+    fn selected_text(&self) -> Option<String> {
+        let id = self.selection?;
+        if !self.visible_sessions().contains(&id) {
+            return None;
+        }
+        self.sessions.get(id)?.selected_text()
+    }
+
     fn start_selection(&mut self, id: SessionId, at: CellPoint, unit: SelectionUnit) {
         self.clear_selection();
         if let Some(session) = self.sessions.get_mut(id) {
@@ -790,11 +800,14 @@ impl Trestle {
         cx.notify();
     }
 
-    fn refresh_sessions(&mut self) -> bool {
-        let visible: Vec<SessionId> = self
-            .selected_tab()
+    fn visible_sessions(&self) -> Vec<SessionId> {
+        self.selected_tab()
             .map(|tree| tree.panes().into_iter().map(Pane::selected).collect())
-            .unwrap_or_default();
+            .unwrap_or_default()
+    }
+
+    fn refresh_sessions(&mut self) -> bool {
+        let visible = self.visible_sessions();
         let ids: Vec<SessionId> = self
             .sessions
             .entries()
@@ -1272,6 +1285,20 @@ impl Render for Trestle {
                 this.move_focus(action.direction);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &CopySelection, _window, cx| {
+                if let Some(text) = this.selected_text() {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &PasteText, _window, cx| {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text())
+                    && let Some(session) = this.focused_session()
+                {
+                    session.paste(&text);
+                    this.clear_selection();
+                    cx.notify();
+                }
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 let Some(session) = this.focused_session() else {
                     return;
@@ -1280,6 +1307,7 @@ impl Render for Trestle {
                     .and_then(|key| key_bytes(key, session.application_cursor()))
                 {
                     session.send_input(&bytes);
+                    this.clear_selection();
                     cx.notify();
                 }
             }))
@@ -1332,6 +1360,8 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseTab, None),
         KeyBinding::new("cmd-shift-w", CloseVerticalTab, None),
         KeyBinding::new("cmd-d", SplitVertical, None),
+        KeyBinding::new("cmd-c", CopySelection, None),
+        KeyBinding::new("cmd-v", PasteText, None),
         KeyBinding::new("cmd-shift-d", SplitHorizontal, None),
         KeyBinding::new(
             "cmd-alt-left",
@@ -1383,7 +1413,13 @@ fn bind_keys(cx: &mut App) {
 
 fn set_up_menu(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
-    cx.set_menus([Menu::new("Trestle").items([MenuItem::action("Quit Trestle", Quit)])]);
+    cx.set_menus([
+        Menu::new("Trestle").items([MenuItem::action("Quit Trestle", Quit)]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Copy", CopySelection, OsAction::Copy),
+            MenuItem::os_action("Paste", PasteText, OsAction::Paste),
+        ]),
+    ]);
 }
 
 fn main() {
@@ -2823,8 +2859,8 @@ mod tests {
         cx.update(set_up_menu);
 
         let menus = cx.update(|cx| cx.get_menus()).unwrap_or_default();
-        let [menu] = &menus[..] else {
-            panic!("expected one menu, found {}", menus.len());
+        let [menu, _] = &menus[..] else {
+            panic!("expected two menus, found {}", menus.len());
         };
         assert_eq!(menu.name, "Trestle");
         let [OwnedMenuItem::Action { name, action, .. }] = &menu.items[..] else {
@@ -2832,6 +2868,28 @@ mod tests {
         };
         assert_eq!(name, "Quit Trestle");
         assert!(action.partial_eq(&Quit));
+    }
+
+    #[gpui::test]
+    fn the_edit_menu_offers_copy_and_paste(cx: &mut TestAppContext) {
+        cx.update(set_up_menu);
+
+        let menus = cx.update(|cx| cx.get_menus()).unwrap_or_default();
+        let edit = menus.last().expect("the app has menus");
+        assert_eq!(edit.name, "Edit");
+        let items: Vec<_> = edit
+            .items
+            .iter()
+            .map(|item| match item {
+                OwnedMenuItem::Action { name, action, .. } => (name.as_str(), action),
+                _ => panic!("expected only actions in the menu"),
+            })
+            .collect();
+        let [("Copy", copy), ("Paste", paste)] = items[..] else {
+            panic!("expected Copy and Paste");
+        };
+        assert!(copy.partial_eq(&CopySelection));
+        assert!(paste.partial_eq(&PasteText));
     }
 
     #[gpui::test]
@@ -3496,5 +3554,96 @@ mod tests {
         let selected = selections(&view, cx).concat();
         assert!(selected.contains("line-100"), "{selected}");
         assert!(!selected.contains("line-040"), "{selected}");
+    }
+
+    fn select_prompt(cx: &mut VisualTestContext, pane: SessionId) {
+        let position = text_cell(cx, pane, 0, 2.2);
+        press(cx, position, 2);
+        release(cx, position);
+    }
+
+    fn set_clipboard(cx: &mut VisualTestContext, text: &str) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
+    }
+
+    fn clipboard(cx: &mut VisualTestContext) -> Option<String> {
+        cx.read_from_clipboard().and_then(|item| item.text())
+    }
+
+    #[gpui::test]
+    fn cmd_c_copies_the_selection_and_keeps_it(cx: &mut TestAppContext) {
+        let (view, pane, cx) = open_window_with_prompt(cx);
+        set_clipboard(cx, "before");
+
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
+
+        select_prompt(cx, pane);
+        cx.simulate_keystrokes("cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("READY"));
+        assert_eq!(selections(&view, cx), ["READY"]);
+    }
+
+    #[gpui::test]
+    fn cmd_c_ignores_a_selection_in_a_hidden_tab(cx: &mut TestAppContext) {
+        let (_view, pane, cx) = open_window_with_prompt(cx);
+        set_clipboard(cx, "before");
+        select_prompt(cx, pane);
+
+        cx.simulate_keystrokes("cmd-t cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
+
+        cx.simulate_keystrokes("ctrl-1 cmd-c");
+        assert_eq!(clipboard(cx).as_deref(), Some("READY"));
+    }
+
+    #[gpui::test]
+    fn cmd_v_pastes_only_into_the_focused_pane(cx: &mut TestAppContext) {
+        let (view, first, cx) = open_window_with_prompt(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let second = view.read_with(cx, |this, _| panes(this)[1]);
+        wait_until(&view, cx, |this| shows(this, second, "READY>"));
+        select_prompt(cx, first);
+        cx.simulate_keystrokes("cmd-alt-right");
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(second));
+        assert_eq!(selections(&view, cx), ["READY"]);
+
+        set_clipboard(cx, "echo PASTED$((40+2))\n");
+        cx.simulate_keystrokes("cmd-v");
+
+        wait_until(&view, cx, |this| shows(this, second, "PASTED42"));
+        assert!(!view.read_with(cx, |this, _| shows(this, first, "PASTED")));
+        assert!(selections(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn typing_clears_the_selection_and_trestle_send_does_not(cx: &mut TestAppContext) {
+        let (view, pane, cx) = open_window_with_prompt(cx);
+        select_prompt(cx, pane);
+
+        let text = "echo SENT$((40+2))".to_owned();
+        handle(&view, cx, Request::Send { id: pane, text });
+        wait_until(&view, cx, |this| shows(this, pane, "SENT42"));
+        assert_eq!(selections(&view, cx), ["READY"]);
+
+        cx.simulate_keystrokes("a");
+        assert!(selections(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn ctrl_c_interrupts_the_program_while_text_is_selected(cx: &mut TestAppContext) {
+        let (view, pane, cx) = open_window_with_prompt(cx);
+        set_clipboard(cx, "before");
+        type_line(cx, "echo ON$((40+2)); sleep 60");
+        wait_until(&view, cx, |this| shows(this, pane, "ON42"));
+        select_prompt(cx, pane);
+
+        cx.simulate_keystrokes("ctrl-c");
+
+        wait_until(&view, cx, |this| {
+            let session = this.sessions.get(pane);
+            session.is_some_and(|session| session.screen_lines().contains(&"READY>".to_owned()))
+        });
+        assert_eq!(clipboard(cx).as_deref(), Some("before"));
     }
 }
