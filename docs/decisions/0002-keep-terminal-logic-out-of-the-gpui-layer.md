@@ -13,7 +13,7 @@ Key encoding, colour mapping, and grid sizing were in the app. Because they sat 
 ## Decision
 
 - `trestle-app` is the composition root. Besides `gpui` and `gpui_platform`, it may depend on `trestle-term` and `trestle-core`.
-- Logic that does not need GPUI lives in `trestle-term`: key encoding (`input.rs`), colour mapping and grid sizing (`render.rs`), and session control (`session.rs`).
+- Logic that does not need GPUI lives in `trestle-term`: key encoding (`input.rs`), colour mapping and grid sizing (`render.rs`), and session control (`session.rs`). The colours themselves are data, and live in `trestle-core` (see decision 0008).
 - `trestle-app` translates GPUI events into those calls and draws the result.
 
 ## Alternatives considered
