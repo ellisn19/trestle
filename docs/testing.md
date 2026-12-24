@@ -255,6 +255,10 @@ Run by hand after changes to selecting, copying, pasting, or the selection colou
 7. Choose Edit > Paste. Expect the text in the focused pane.
 8. Select text in each of the nine palettes. Expect the mark to be easy to see, and the text on it easy to read.
 
+**Result (2026-12-23, commit 8405ab5, macOS 27.3):** steps 1, 2, 4, 6, 7, and 8 passed. Claude ran them with a script that moved the mouse and used the Edit menu, and checked window captures. For step 3, the script read the clipboard instead of pasting into another app, and the wrapped line was one line.
+
+**Not tested yet:** in step 5, the new lines fitted on the screen, so the marked word stayed marked but did not have to move. The Cmd+C and Cmd+V keys were not pressed in the real app. Automated tests cover both.
+
 ## Palette check (issue #36)
 
 Run by hand after changes to the palettes, the `trestle palette` command, or how colours are drawn. Set `TRESTLE_SOCKET` to a path in a new folder, so the check does not change your own choice. Record the result below with the date and commit.
