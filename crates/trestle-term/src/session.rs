@@ -309,12 +309,13 @@ impl Session {
     }
 
     pub fn send_line(&self, text: &str) {
-        let line = if self.asked_for_marked_pastes() {
-            format!("\x1b[200~{}\x1b[201~\r", text.replace('\x1b', ""))
+        let mut line = if self.asked_for_marked_pastes() {
+            paste_bytes(text, true)
         } else {
-            format!("{text}\r")
+            text.as_bytes().to_vec()
         };
-        self.send_input(line.as_bytes());
+        line.push(b'\r');
+        self.send_input(&line);
     }
 
     fn end_remaining_jobs(&mut self) {
