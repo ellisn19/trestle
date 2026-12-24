@@ -10,7 +10,9 @@ mod title_bar;
 
 use super::*;
 use crate::tab_row::TAB_HEIGHT;
-use gpui::{Modifiers, OwnedMenuItem, ScrollDelta, TestAppContext, VisualTestContext, point};
+use gpui::{
+    Entity, Modifiers, OwnedMenuItem, Pixels, ScrollDelta, TestAppContext, VisualTestContext, point,
+};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;

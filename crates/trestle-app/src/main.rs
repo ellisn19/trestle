@@ -4,11 +4,11 @@ mod sound_bars;
 mod spotify;
 mod system_stats;
 mod tab_row;
+mod terminal;
 mod window_drag;
 
 use std::collections::HashMap;
 use std::io;
-use std::mem;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, channel};
@@ -16,14 +16,12 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use drawing::{
-    BRIDGE_HEIGHT, STATS_WIDTH, bridge, plus_symbol, screen, stats_view, tick, toggle_symbol,
-    track_view,
+    BRIDGE_HEIGHT, STATS_WIDTH, bridge, plus_symbol, stats_view, toggle_symbol, track_view,
 };
 use gpui::{
-    Action, App, Bounds, Context, Div, Entity, FocusHandle, HoverListenerMode, IntoElement,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent,
-    ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea, WindowOptions, canvas,
-    div, font, prelude::*, px, rgb, size,
+    Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, MouseButton,
+    MouseDownEvent, Render, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
+    WindowControlArea, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use input::{NewVerticalTab, ToggleTabList, bind_keys, handle_input, set_up_menu};
@@ -31,11 +29,12 @@ use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use tab_row::TabRow;
+use terminal::terminal_cell_width;
 use trestle_term::{
     CellPoint, ControlServer, Direction, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree,
     Pending, Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, SelectionUnit, Session,
     SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, Track, close_sessions,
-    command_shell, default_name, grid_size, junctions, rows_leave_room, runs, socket_path,
+    command_shell, default_name, grid_size, rows_leave_room, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -58,65 +57,6 @@ const TRACK_MIN_WIDTH: f32 = 120.0;
 const TRACK_MAX_WIDTH: f32 = 260.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
-
-fn terminal_cell_width(cx: &App) -> f32 {
-    let text_system = cx.text_system();
-    let font_id = text_system.resolve_font(&font(TERMINAL_FONT));
-    f32::from(
-        text_system
-            .ch_advance(font_id, px(FONT_SIZE))
-            .expect("measure the terminal font"),
-    )
-}
-
-fn selection_area(
-    view: Entity<Trestle>,
-    session: SessionId,
-    cell: (f32, f32),
-    grid: (usize, usize),
-) -> impl IntoElement {
-    let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
-        let cell_at = move |position: Point<Pixels>| {
-            let position = position - area.origin;
-            CellPoint::nearest((position.x.into(), position.y.into()), cell, grid)
-        };
-        let pressed = view.clone();
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
-            if phase.bubble() && event.button == MouseButton::Left && area.contains(&event.position)
-            {
-                pressed.update(cx, |this, cx| {
-                    let unit = SelectionUnit::for_clicks(event.click_count);
-                    this.start_selection(session, cell_at(event.position), unit);
-                    cx.notify();
-                });
-            }
-        });
-        let moved = view.clone();
-        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
-            if phase.capture() && event.pressed_button == Some(MouseButton::Left) {
-                moved.update(cx, |this, cx| {
-                    if this.selecting && this.selection == Some(session) {
-                        let scroll = if event.position.y < area.top() {
-                            1
-                        } else if event.position.y > area.bottom() {
-                            -1
-                        } else {
-                            0
-                        };
-                        this.extend_selection(cell_at(event.position), scroll);
-                        cx.notify();
-                    }
-                });
-            }
-        });
-        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
-            if phase.capture() && event.button == MouseButton::Left {
-                view.update(cx, |this, _| this.selecting = false);
-            }
-        });
-    };
-    canvas(|_, _, _| (), paint).absolute().inset_0()
-}
 
 fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>, palette: &Palette) -> Div {
     let map = PaneMap::new(tree, PANE_MAP_SIZE, SMALLEST_PANE_CELL, |session| {
@@ -746,69 +686,8 @@ impl Render for Trestle {
                 self.pane_sizes.insert(*id, pane_size);
             }
         }
-        let focused_pane = self.selected_tab().map(PaneTree::focused);
         self.reveal_selected_tabs(&panes);
-        let tab_rows = self
-            .selected_tab()
-            .map(PaneTree::panes)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|pane| self.tab_row(pane, cx));
-        let pane_views = panes.iter().zip(tab_rows).map(|((id, rect), tab_row)| {
-            let session_id = *id;
-            let focused = focused_pane == Some(session_id);
-            let terminal = rect.below_tabs();
-            let screen_rows = self
-                .sessions
-                .get(session_id)
-                .map(|session| session.rows(palette))
-                .unwrap_or_default();
-            let cursor = self
-                .sessions
-                .get(session_id)
-                .filter(|_| focused)
-                .and_then(|session| {
-                    let (row, column) = session.cursor()?;
-                    let mut run = session.cell(row, column).at(column);
-                    let style = &mut run.style;
-                    mem::swap(&mut style.text, &mut style.background);
-                    Some((row, run))
-                });
-            let rows = screen_rows.into_iter().map(runs).collect();
-            div()
-                .absolute()
-                .left(px(rect.column as f32 * cell_width))
-                .top(px(rect.row as f32 * LINE_HEIGHT))
-                .w(px(rect.columns as f32 * cell_width))
-                .h(px(rect.rows as f32 * LINE_HEIGHT))
-                .overflow_hidden()
-                .border_1()
-                .border_color(rgb(palette.outline(focused)))
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _event: &MouseDownEvent, _window, cx| {
-                        this.focus_session(session_id);
-                        cx.notify();
-                    }),
-                )
-                .child(tab_row)
-                .child(
-                    div()
-                        .debug_selector(move || format!("pane-{session_id}-screen"))
-                        .relative()
-                        .child(screen(rows, cursor, cell_width, palette))
-                        .child(selection_area(
-                            cx.entity(),
-                            session_id,
-                            (cell_width, LINE_HEIGHT),
-                            (terminal.columns, terminal.rows),
-                        )),
-                )
-        });
-        let pane_areas: Vec<_> = panes.iter().map(|(_, rect)| *rect).collect();
-        let ticks = junctions(&pane_areas)
-            .into_iter()
-            .map(|junction| tick(junction, cell_width, LINE_HEIGHT, palette));
+        let terminal_panes = self.terminal_panes(&panes, cell_width, cx);
         let selected_tab = self.tabs.selected().map(|entry| entry.id());
         let sidebar = self
             .tabs
@@ -952,14 +831,7 @@ impl Render for Trestle {
                     .flex_1()
                     .min_h_0()
                     .when(self.tab_list_visible, |body| body.child(sidebar_panel))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_1()
-                            .h_full()
-                            .children(pane_views)
-                            .children(ticks),
-                    ),
+                    .child(terminal_panes),
             )
     }
 }
