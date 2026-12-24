@@ -167,6 +167,12 @@ impl DrawnWindow {
         });
     }
 
+    fn set_scale(&mut self, scale: f32) {
+        self.scale = scale;
+        self.cx
+            .simulate_window_scale_factor_change(self.window.into(), scale);
+    }
+
     fn image(&mut self) -> Image {
         let window = self.window.into();
         self.cx
@@ -359,5 +365,40 @@ fn each_status_has_its_own_mark_on_the_tab_and_in_the_sidebar() {
             status == Status::WaitingForInput,
             "{status:?}"
         );
+    }
+}
+
+#[test]
+fn a_tick_marks_where_three_panes_meet_at_normal_and_retina_resolution() {
+    let mut drawn = DrawnWindow::open();
+    let left = drawn.focused();
+    drawn.update(|this| {
+        this.split_focused(Split::Vertical);
+        this.split_focused(Split::Horizontal);
+        this.focus_session(left);
+    });
+    let panes = drawn.panes();
+    let (_, lower_right) = panes.last().expect("there are three panes");
+    let around = |right: f32, down: f32| Area {
+        x: lower_right.x + right - 0.5,
+        y: lower_right.y + down - 0.5,
+        width: 2.0,
+        height: 2.0,
+    };
+    let arms = [
+        (around(0.0, -3.5), true),
+        (around(0.0, 3.5), true),
+        (around(3.5, 0.0), true),
+        (around(-3.5, 0.0), false),
+    ];
+
+    for scale in [1.0, 2.0] {
+        drawn.set_scale(scale);
+        let image = drawn.image();
+        assert_eq!(image.width, (WINDOW.0 * scale) as usize);
+        for (arm, expected) in &arms {
+            let shown = image.shows(arm, DEFAULT_PALETTE.accent);
+            assert_eq!(shown, *expected, "scale {scale}, at {}, {}", arm.x, arm.y);
+        }
     }
 }
