@@ -6,7 +6,7 @@ Accepted
 
 ## Context
 
-Trestle is a native macOS app that runs several terminal sessions in one window (see README.md and SPEC.md). It needs three things from its foundation: terminal emulation and PTY handling, a native macOS UI that renders fast, and one language for the whole app so the CLI, the session model and the UI share code.
+Trestle is a native macOS app that runs several terminal sessions in one window (see README.md). It needs three things from its foundation: terminal emulation and PTY handling, a native macOS UI that renders fast, and one language for the whole app so the CLI, the session model and the UI share code.
 
 The terminal engine and the UI toolkit are the two choices that are hard to reverse, so they are decided here together.
 
@@ -18,7 +18,7 @@ The terminal engine and the UI toolkit are the two choices that are hard to reve
 
 ## Alternatives considered
 
-- **(a) Swift and AppKit with SwiftTerm.** SwiftTerm is a stable Swift terminal library and is the lower-risk fallback. It was not chosen as the first option because it would split the app into a Swift UI and a separate engine, and the README and SPEC already name Rust, alacritty_terminal and GPUI.
+- **(a) Swift and AppKit with SwiftTerm.** SwiftTerm is a stable Swift terminal library and is the lower-risk fallback. It was not chosen as the first option because it would split the app into a Swift UI and a separate engine, and the README already named Rust, alacritty_terminal and GPUI.
 - **(b) libghostty as the terminal engine.** Its embedding API is not stable for general use, so it would add an unstable dependency to the core of the app.
 - **(c) libghostty-vt.** It is a parser and state library only, not a full terminal engine, and it is newer. It would leave more of the terminal to build and maintain.
 - **(d) xterm.js.** It fits Electron or Tauri apps, not a native macOS app.
@@ -30,7 +30,7 @@ The terminal engine and the UI toolkit are the two choices that are hard to reve
 - The build needs full Xcode, not only the Command Line Tools, because GPUI's Metal shaders are compiled with `xcrun metal`.
 - `alacritty_terminal` is also the engine used by Alacritty, and its emulation code is shared with Zed's terminal, so it is well tested in real use.
 - If GPUI proves too unstable for v0.1.0, the fallback is option (a), SwiftTerm with AppKit. Switching would replace the UI layer and the terminal engine, so it is a large change, but it stays possible.
-- The license is still open (SPEC.md, open question 5). Both chosen crates are Apache-2.0.
+- Both chosen crates are Apache-2.0, which allows Trestle to be licensed under GPL-3.0.
 
 ## Verification status
 
