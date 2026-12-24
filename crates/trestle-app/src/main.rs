@@ -28,9 +28,9 @@ use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
-    ControlServer, DEFAULT_PALETTE, Direction, Key, Palette, Pane, PaneCell, PaneMap, PaneTree,
-    Pending, Rect, Reply, Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList,
-    SessionSummary, Split, Status, Track, close_sessions, colour_value, command_shell,
+    ControlServer, DEFAULT_PALETTE, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap,
+    PaneTree, Pending, Rect, Reply, Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId,
+    SessionList, SessionSummary, Split, Status, Track, close_sessions, colour_value, command_shell,
     default_name, grid_size, junctions, key_bytes, rows_leave_room, runs, socket_path,
 };
 use window_drag::set_window_draggable;
@@ -165,6 +165,13 @@ fn title_bar_button(
             },
         )
         .child(symbol.debug_selector(move || format!("{name}-drawing")))
+}
+
+fn palette_names() -> Vec<String> {
+    PALETTES
+        .iter()
+        .map(|palette| palette.name.to_owned())
+        .collect()
 }
 
 fn id_label(session: SessionId) -> String {
@@ -563,7 +570,21 @@ impl Trestle {
                 self.close_session(*id, cx);
                 Reply::Done
             }
+            Request::Palette { name: None } => Reply::Palettes {
+                current: self.palette.name.to_owned(),
+                names: palette_names(),
+            },
+            Request::Palette { name: Some(name) } => self.choose_palette(name),
         }
+    }
+
+    fn choose_palette(&mut self, name: &str) -> Reply {
+        let Some(palette) = Palette::named(name) else {
+            let names = palette_names().join(", ");
+            return Reply::Error(format!("no palette named '{name}'. Choose from: {names}"));
+        };
+        self.palette = palette;
+        Reply::Done
     }
 
     fn summaries(&self) -> Vec<SessionSummary> {
@@ -2839,6 +2860,51 @@ mod tests {
             .map(|summary| (summary.id, summary.name.as_str()))
             .collect();
         assert_eq!(listed, [(session, "sh")]);
+    }
+
+    fn choose_palette(
+        view: &Entity<Trestle>,
+        cx: &mut VisualTestContext,
+        name: Option<&str>,
+    ) -> Reply {
+        let name = name.map(str::to_owned);
+        handle(view, cx, Request::Palette { name })
+    }
+
+    fn current_palette(view: &Entity<Trestle>, cx: &mut VisualTestContext) -> &'static str {
+        view.read_with(cx, |this, _| this.palette.name)
+    }
+
+    #[gpui::test]
+    fn choosing_a_palette_changes_the_window_and_the_list(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        for current in ["violet", "nord"] {
+            assert_eq!(choose_palette(&view, cx, Some(current)), Reply::Done);
+            assert_eq!(current_palette(&view, cx), current);
+            assert_eq!(
+                choose_palette(&view, cx, None),
+                Reply::Palettes {
+                    current: current.to_owned(),
+                    names: palette_names(),
+                }
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn an_unknown_palette_changes_nothing_and_the_error_lists_the_names(cx: &mut TestAppContext) {
+        let (view, cx) = open_window(cx);
+        choose_palette(&view, cx, Some("nord"));
+
+        let Reply::Error(message) = choose_palette(&view, cx, Some("pink")) else {
+            panic!("expected an error");
+        };
+
+        assert!(message.contains("pink"), "{message}");
+        for palette in &PALETTES {
+            assert!(message.contains(palette.name), "{message}");
+        }
+        assert_eq!(current_palette(&view, cx), "nord");
     }
 
     #[gpui::test]

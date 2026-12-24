@@ -218,6 +218,41 @@ fn close_sends_the_id_and_exits_0() {
 }
 
 #[test]
+fn palette_lists_the_names_and_marks_the_current_one() {
+    let dir = TestDir::new("palettes");
+    let app = fake_app(
+        &dir.socket(),
+        Reply::Palettes {
+            current: "nord".to_owned(),
+            names: ["violet", "nord", "tokyo-night"].map(str::to_owned).into(),
+        },
+    );
+
+    let output = trestle(&dir.socket(), &["palette"], &dir.0);
+
+    assert_eq!(received(app), Request::Palette { name: None });
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), "  violet\n* nord\n  tokyo-night\n");
+}
+
+#[test]
+fn palette_with_a_name_sends_it_and_prints_nothing() {
+    let dir = TestDir::new("palette-name");
+    let app = fake_app(&dir.socket(), Reply::Done);
+
+    let output = trestle(&dir.socket(), &["palette", "nord"], &dir.0);
+
+    assert_eq!(
+        received(app),
+        Request::Palette {
+            name: Some("nord".to_owned())
+        }
+    );
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(stdout(&output).is_empty());
+}
+
+#[test]
 fn an_error_reply_exits_1_with_its_message_on_stderr() {
     let dir = TestDir::new("error-reply");
     let app = fake_app(&dir.socket(), Reply::Error("no session 9".to_owned()));
@@ -243,6 +278,7 @@ fn wrong_usage_exits_2_without_contacting_the_app() {
         vec!["list", "extra"],
         vec!["open", "npm", "run"],
         vec!["close", "seven"],
+        vec!["palette", "nord", "green"],
     ] {
         let output = trestle(&dir.socket(), &args, &dir.0);
         assert_eq!(output.status.code(), Some(2), "arguments {args:?}");

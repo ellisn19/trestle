@@ -13,10 +13,11 @@ const USAGE: &str = "Usage: trestle <command> [options]
   trestle open [--cwd <dir>] [command]
   trestle send <id> <text>
   trestle close <id>
+  trestle palette [name]
 
 Use -- before a value that starts with a dash, for example: trestle send 3 -- --help";
 
-const COMMANDS: [&str; 4] = ["list", "open", "send", "close"];
+const COMMANDS: [&str; 5] = ["list", "open", "send", "close", "palette"];
 const TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -38,6 +39,9 @@ enum Command {
     },
     Close {
         id: SessionId,
+    },
+    Palette {
+        name: Option<String>,
     },
 }
 
@@ -107,6 +111,10 @@ fn parse(args: &[String]) -> Result<Parsed, String> {
         ("close", [id]) => Command::Close {
             id: session_id(id)?,
         },
+        ("palette", []) => Command::Palette { name: None },
+        ("palette", [name]) => Command::Palette {
+            name: Some(name.clone()),
+        },
         _ if !COMMANDS.contains(&name.as_str()) => return Err(format!("unknown command {name}")),
         _ => return Err(format!("wrong arguments for {name}")),
     };
@@ -166,6 +174,7 @@ fn execute(command: Command) -> Result<(), String> {
         },
         Command::Send { id, text } => Request::Send { id, text },
         Command::Close { id } => Request::Close { id },
+        Command::Palette { name } => Request::Palette { name },
     };
     let reply = exchange(&socket_location(), &request)?;
     print_reply(reply)
@@ -224,6 +233,13 @@ fn print_reply(reply: Reply) -> Result<(), String> {
         }
         Reply::Opened(id) => {
             println!("{id}");
+            Ok(())
+        }
+        Reply::Palettes { current, names } => {
+            for name in names {
+                let mark = if name == current { '*' } else { ' ' };
+                println!("{mark} {name}");
+            }
             Ok(())
         }
         Reply::Done => Ok(()),
