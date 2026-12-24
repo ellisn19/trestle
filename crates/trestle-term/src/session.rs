@@ -9,7 +9,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustix::termios::{LocalModes, tcgetattr};
-use trestle_core::{Observation, Status, StatusTracker};
+use trestle_core::{Observation, Palette, Status, StatusTracker, contrast};
 
 use alacritty_terminal::event::{Event, EventListener, Notify, OnResize, WindowSize};
 use alacritty_terminal::event_loop::{EventLoop, EventLoopSender, Msg, Notifier, State};
@@ -20,9 +20,10 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
-use alacritty_terminal::vte::ansi::{Color, Rgb};
+use alacritty_terminal::vte::ansi::{Color, NamedColor, Rgb};
 
 use crate::input::paste_bytes;
+use crate::render::colour_value;
 use crate::selection::{CellPoint, SelectionUnit, selected_text};
 
 const LINES: usize = 24;
@@ -92,6 +93,17 @@ fn colours(cell: &Cell) -> (Color, Color) {
         (cell.bg, cell.fg)
     } else {
         (cell.fg, cell.bg)
+    }
+}
+
+const READABLE_CONTRAST: f64 = 2.0;
+
+fn selected_colour(text: Color, palette: &Palette) -> Color {
+    let value = colour_value(text, &palette.terminal);
+    if contrast(value, palette.selection) < READABLE_CONTRAST {
+        Color::Named(NamedColor::Foreground)
+    } else {
+        text
     }
 }
 
@@ -354,14 +366,14 @@ impl Session {
         (cell.c, fg, bg)
     }
 
-    pub fn rows(&self, highlight: u32) -> Vec<Vec<(char, Color, Color)>> {
+    pub fn rows(&self, palette: &Palette) -> Vec<Vec<(char, Color, Color)>> {
         let term = self.term.lock();
         let grid = term.grid();
         let selection = term
             .selection
             .as_ref()
             .and_then(|selection| selection.to_range(&*term));
-        let [_, r, g, b] = highlight.to_be_bytes();
+        let [_, r, g, b] = palette.selection.to_be_bytes();
         let highlight = Color::Spec(Rgb { r, g, b });
         (0..term.screen_lines())
             .map(|line| {
@@ -371,7 +383,7 @@ impl Session {
                         let cell = &grid[point];
                         let selected = selection.is_some_and(|range| range.contains(point));
                         let (fg, bg) = if selected {
-                            (cell.fg, highlight)
+                            (selected_colour(cell.fg, palette), highlight)
                         } else {
                             colours(cell)
                         };

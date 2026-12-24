@@ -1045,7 +1045,7 @@ impl Render for Trestle {
             let screen = self
                 .sessions
                 .get(session_id)
-                .map(|session| session.rows(palette.selection))
+                .map(|session| session.rows(palette))
                 .unwrap_or_default();
             let cursor_cell = if focused {
                 self.sessions.get(session_id).and_then(|session| {
@@ -2274,7 +2274,7 @@ mod tests {
             let rows = this
                 .sessions
                 .get(first)
-                .map(|session| session.rows(0).len());
+                .map(|session| session.rows(this.palette).len());
             (rows, this.grid.1)
         });
         assert_eq!(rows, Some(grid_rows - TAB_ROWS));

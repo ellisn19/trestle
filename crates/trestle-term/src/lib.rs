@@ -18,6 +18,6 @@ pub use session::{Session, SessionConfig, close_sessions, command_shell};
 pub use trestle_core::{
     DEFAULT_PALETTE, Direction, Junction, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree,
     Rect, Reply, Request, SOCKET_ENV_VAR, SessionId, SessionList, SessionSummary, Split, Status,
-    TAB_ROWS, TerminalColours, Track, default_name, frame_body_len, junctions, rows_leave_room,
-    socket_path,
+    TAB_ROWS, TerminalColours, Track, contrast, default_name, frame_body_len, junctions,
+    rows_leave_room, socket_path,
 };

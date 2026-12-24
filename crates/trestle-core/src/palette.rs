@@ -273,30 +273,30 @@ impl Palette {
     }
 }
 
+fn linear(colour: u32) -> [f64; 3] {
+    [16, 8, 0].map(|shift| {
+        let channel = f64::from((colour >> shift) & 0xff) / 255.0;
+        if channel <= 0.04045 {
+            channel / 12.92
+        } else {
+            ((channel + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+fn luminance(colour: u32) -> f64 {
+    let [red, green, blue] = linear(colour);
+    0.2126 * red + 0.7152 * green + 0.0722 * blue
+}
+
+pub fn contrast(one: u32, other: u32) -> f64 {
+    let (one, other) = (luminance(one) + 0.05, luminance(other) + 0.05);
+    one.max(other) / one.min(other)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn linear(colour: u32) -> [f64; 3] {
-        [16, 8, 0].map(|shift| {
-            let channel = f64::from((colour >> shift) & 0xff) / 255.0;
-            if channel <= 0.04045 {
-                channel / 12.92
-            } else {
-                ((channel + 0.055) / 1.055).powf(2.4)
-            }
-        })
-    }
-
-    fn luminance(colour: u32) -> f64 {
-        let [red, green, blue] = linear(colour);
-        0.2126 * red + 0.7152 * green + 0.0722 * blue
-    }
-
-    fn contrast(one: u32, other: u32) -> f64 {
-        let (one, other) = (luminance(one) + 0.05, luminance(other) + 0.05);
-        one.max(other) / one.min(other)
-    }
 
     fn lab(colour: u32) -> [f64; 3] {
         let [red, green, blue] = linear(colour);
