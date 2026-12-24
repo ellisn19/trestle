@@ -1,5 +1,6 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 
 use trestle_term::{PALETTES, SavedPalette};
@@ -79,4 +80,18 @@ fn saving_in_a_missing_folder_is_an_error() {
     let dir = TestDir::new("missing-folder");
     let saved = SavedPalette::beside(&dir.0.join("missing").join("trestle.sock"));
     assert!(saved.save(&PALETTES[4]).is_err());
+}
+
+#[test]
+fn saving_does_not_replace_a_control_socket_with_the_same_name() {
+    for name in ["palette", "palette.new"] {
+        let dir = TestDir::new(name);
+        let socket = dir.0.join(name);
+        let _listener = UnixListener::bind(&socket).expect("bind the socket");
+
+        let saved = SavedPalette::beside(&socket).save(&PALETTES[4]);
+
+        assert!(saved.is_err(), "{name}");
+        UnixStream::connect(&socket).expect("the socket still answers");
+    }
 }

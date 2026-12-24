@@ -24,6 +24,10 @@ impl SavedPalette {
     }
 
     pub fn save(&self, palette: &Palette) -> io::Result<()> {
+        if fs::symlink_metadata(&self.path).is_ok_and(|existing| !existing.is_file()) {
+            let path = self.path.display();
+            return Err(io::Error::other(format!("{path} is not an ordinary file")));
+        }
         let unfinished = self.path.with_extension("new");
         let mut file = OpenOptions::new()
             .write(true)

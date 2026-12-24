@@ -12,7 +12,7 @@ The window had one set of colours, and the 16 standard terminal colours were bri
 
 - **Palettes.** There are nine, in `crates/trestle-core/src/palette.rs`: violet, amber, green, Dracula, Nord, Gruvbox, Solarized, Tokyo Night, and Catppuccin. Each has the window's colours and the 16 standard terminal colours. Violet is the default.
 - **Command.** `trestle palette` lists them, and `trestle palette <name>` changes the open window. The app holds the current palette, so it must be running.
-- **Saved choice.** The app writes the palette's name to a file named `palette`, in the folder of the control socket. It writes a second file and renames it, so a crash cannot leave half a name. A missing or damaged file gives violet.
+- **Saved choice.** The app writes the palette's name to a file named `palette`, in the folder of the control socket. It writes a second file and renames it, so a crash cannot leave half a name. It does not replace anything but an ordinary file, in case `TRESTLE_SOCKET` names the socket `palette`. A missing or damaged file gives violet.
 - **Terminal colours.** The 16 standard colours, the default text, and the background follow the palette. The other 240 indexed colours and exact colours stay as programs set them.
 - **Tests.** In every palette, the waiting colour differs from the running and accent colours by at least 40 in CIE76 colour distance. The default terminal text has a contrast of at least 4.5 with the background. Standard colours 1 to 15 have at least 1.5.
 
