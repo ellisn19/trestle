@@ -17,21 +17,22 @@ use drawing::{
     toggle_symbol, track_view,
 };
 use gpui::{
-    Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
-    KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent, PathBuilder, Pixels,
-    Render, Rgba, ScrollDelta, ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds,
-    WindowControlArea, WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb,
-    size,
+    Action, App, Bounds, Context, Div, Entity, FocusHandle, HoverListenerMode, IntoElement,
+    KeyBinding, KeyDownEvent, Keystroke, Menu, MenuItem, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PathBuilder, Pixels, Point, Render, Rgba, ScrollDelta,
+    ScrollEvent, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
+    WindowOptions, actions, canvas, div, fill, font, point, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
 use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
-    ControlServer, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree, Pending,
-    Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, Session, SessionConfig, SessionId,
-    SessionList, SessionSummary, Split, Status, Track, close_sessions, colour_value, command_shell,
-    default_name, grid_size, junctions, key_bytes, rows_leave_room, runs, socket_path,
+    CellPoint, ControlServer, Direction, Key, PALETTES, Palette, Pane, PaneCell, PaneMap, PaneTree,
+    Pending, Rect, Reply, Request, SOCKET_ENV_VAR, SavedPalette, SelectionUnit, Session,
+    SessionConfig, SessionId, SessionList, SessionSummary, Split, Status, Track, close_sessions,
+    colour_value, command_shell, default_name, grid_size, junctions, key_bytes, rows_leave_room,
+    runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -67,6 +68,55 @@ fn terminal_cell_width(cx: &App) -> f32 {
             .ch_advance(font_id, px(FONT_SIZE))
             .expect("measure the terminal font"),
     )
+}
+
+fn selection_area(
+    view: Entity<Trestle>,
+    session: SessionId,
+    cell: (f32, f32),
+    grid: (usize, usize),
+) -> impl IntoElement {
+    let paint = move |area: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+        let cell_at = move |position: Point<Pixels>| {
+            let position = position - area.origin;
+            CellPoint::nearest((position.x.into(), position.y.into()), cell, grid)
+        };
+        let pressed = view.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
+            if phase.bubble() && event.button == MouseButton::Left && area.contains(&event.position)
+            {
+                pressed.update(cx, |this, cx| {
+                    let unit = SelectionUnit::for_clicks(event.click_count);
+                    this.start_selection(session, cell_at(event.position), unit);
+                    cx.notify();
+                });
+            }
+        });
+        let moved = view.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+            if phase.capture() && event.pressed_button == Some(MouseButton::Left) {
+                moved.update(cx, |this, cx| {
+                    if this.selecting && this.selection == Some(session) {
+                        let scroll = if event.position.y < area.top() {
+                            1
+                        } else if event.position.y > area.bottom() {
+                            -1
+                        } else {
+                            0
+                        };
+                        this.extend_selection(cell_at(event.position), scroll);
+                        cx.notify();
+                    }
+                });
+            }
+        });
+        window.on_mouse_event(move |event: &MouseUpEvent, phase, _window, cx| {
+            if phase.capture() && event.button == MouseButton::Left {
+                view.update(cx, |this, _| this.selecting = false);
+            }
+        });
+    };
+    canvas(|_, _, _| (), paint).absolute().inset_0()
 }
 
 fn pane_map(tree: &PaneTree, sessions: &SessionList<Session>, palette: &Palette) -> Div {
@@ -330,6 +380,8 @@ struct Trestle {
     grid: (usize, usize),
     focus_handle: FocusHandle,
     scroll_remainder: f32,
+    selection: Option<SessionId>,
+    selecting: bool,
     tab_list_visible: bool,
     stats: SystemStats,
 }
@@ -421,6 +473,8 @@ impl Trestle {
             grid: (0, 0),
             focus_handle,
             scroll_remainder: 0.0,
+            selection: None,
+            selecting: false,
             tab_list_visible: true,
             stats: SystemStats::new(),
         }
@@ -511,6 +565,31 @@ impl Trestle {
         if let Some(tree) = self.tabs.selected_value_mut() {
             tree.focus(session);
             self.scroll_remainder = 0.0;
+        }
+    }
+
+    fn clear_selection(&mut self) {
+        self.selecting = false;
+        let selected = self.selection.take();
+        if let Some(session) = selected.and_then(|id| self.sessions.get_mut(id)) {
+            session.clear_selection();
+        }
+    }
+
+    fn start_selection(&mut self, id: SessionId, at: CellPoint, unit: SelectionUnit) {
+        self.clear_selection();
+        if let Some(session) = self.sessions.get_mut(id) {
+            session.start_selection(at, unit);
+            self.selection = Some(id);
+            self.selecting = true;
+        }
+    }
+
+    fn extend_selection(&mut self, to: CellPoint, scroll: i32) {
+        let selected = self.selection;
+        if let Some(session) = selected.and_then(|id| self.sessions.get_mut(id)) {
+            session.scroll(scroll);
+            session.extend_selection(to);
         }
     }
 
@@ -949,6 +1028,7 @@ impl Render for Trestle {
         let pane_views = panes.iter().zip(tab_rows).map(|((id, rect), tab_row)| {
             let session_id = *id;
             let focused = focused_pane == Some(session_id);
+            let terminal = rect.below_tabs();
             let screen = self
                 .sessions
                 .get(session_id)
@@ -1005,7 +1085,13 @@ impl Render for Trestle {
                         .debug_selector(move || format!("pane-{session_id}-screen"))
                         .relative()
                         .children(rows)
-                        .children(cursor_cell),
+                        .children(cursor_cell)
+                        .child(selection_area(
+                            cx.entity(),
+                            session_id,
+                            (cell_width, LINE_HEIGHT),
+                            (terminal.columns, terminal.rows),
+                        )),
                 )
         });
         let pane_areas: Vec<_> = panes.iter().map(|(_, rect)| *rect).collect();
@@ -3268,5 +3354,147 @@ mod tests {
         };
         let listed: Vec<SessionId> = sessions.iter().map(|summary| summary.id).collect();
         assert_eq!(listed, first);
+    }
+
+    fn text_cell(
+        cx: &mut VisualTestContext,
+        pane: SessionId,
+        row: usize,
+        column: f32,
+    ) -> Point<Pixels> {
+        let screen = cx
+            .debug_bounds(pane_element(pane, "screen"))
+            .expect("the pane is on screen");
+        let cell_width = cx.update(|_, cx| terminal_cell_width(cx));
+        screen.origin
+            + point(
+                px(column * cell_width),
+                px((row as f32 + 0.5) * LINE_HEIGHT),
+            )
+    }
+
+    fn press(cx: &mut VisualTestContext, position: Point<Pixels>, click_count: usize) {
+        cx.simulate_event(MouseDownEvent {
+            position,
+            click_count,
+            ..Default::default()
+        });
+    }
+
+    fn drag_to(cx: &mut VisualTestContext, position: Point<Pixels>) {
+        cx.simulate_mouse_move(position, MouseButton::Left, Modifiers::default());
+    }
+
+    fn release(cx: &mut VisualTestContext, position: Point<Pixels>) {
+        cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::default());
+    }
+
+    fn drag(cx: &mut VisualTestContext, from: Point<Pixels>, to: Point<Pixels>) {
+        press(cx, from, 1);
+        drag_to(cx, to);
+        release(cx, to);
+    }
+
+    fn selections(view: &Entity<Trestle>, cx: &mut VisualTestContext) -> Vec<String> {
+        view.read_with(cx, |this, _| {
+            let sessions = this.sessions.entries().iter();
+            sessions
+                .filter_map(|entry| entry.value().selected_text())
+                .collect()
+        })
+    }
+
+    fn open_window_with_prompt(
+        cx: &mut TestAppContext,
+    ) -> (Entity<Trestle>, SessionId, &mut VisualTestContext) {
+        let (view, cx) = open_window(cx);
+        let pane = view.read_with(cx, |this, _| panes(this)[0]);
+        wait_until(&view, cx, |this| shows(this, pane, "READY>"));
+        (view, pane, cx)
+    }
+
+    #[gpui::test]
+    fn dragging_selects_text_until_the_button_is_released(cx: &mut TestAppContext) {
+        let (view, pane, cx) = open_window_with_prompt(cx);
+        let (from, to) = (text_cell(cx, pane, 0, 1.2), text_cell(cx, pane, 0, 3.8));
+
+        press(cx, from, 1);
+        assert!(selections(&view, cx).is_empty());
+        drag_to(cx, to);
+        assert_eq!(selections(&view, cx), ["EAD"]);
+
+        release(cx, to);
+        let elsewhere = text_cell(cx, pane, 0, 5.8);
+        cx.simulate_mouse_move(elsewhere, None, Modifiers::default());
+        assert_eq!(selections(&view, cx), ["EAD"]);
+    }
+
+    #[gpui::test]
+    fn a_double_click_selects_a_word_and_a_triple_click_a_line(cx: &mut TestAppContext) {
+        let (view, pane, cx) = open_window_with_prompt(cx);
+        let position = text_cell(cx, pane, 0, 2.2);
+
+        for (click_count, expected) in [(2, "READY"), (3, "READY>")] {
+            press(cx, position, click_count);
+            release(cx, position);
+            assert_eq!(selections(&view, cx), [expected]);
+        }
+    }
+
+    #[gpui::test]
+    fn a_drag_stays_in_the_pane_where_it_started(cx: &mut TestAppContext) {
+        let (view, first, cx) = open_window_with_prompt(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let second = view.read_with(cx, |this, _| panes(this)[1]);
+        wait_until(&view, cx, |this| shows(this, second, "READY>"));
+
+        let (from, to) = (text_cell(cx, first, 0, 1.2), text_cell(cx, second, 0, 3.8));
+        drag(cx, from, to);
+
+        assert_eq!(selections(&view, cx), ["EADY>"]);
+        assert_eq!(view.read_with(cx, |this, _| focused(this)), Some(first));
+    }
+
+    #[gpui::test]
+    fn a_click_or_a_selection_in_another_pane_clears_the_selection(cx: &mut TestAppContext) {
+        let (view, first, cx) = open_window_with_prompt(cx);
+        cx.simulate_keystrokes("cmd-d");
+        let second = view.read_with(cx, |this, _| panes(this)[1]);
+        wait_until(&view, cx, |this| shows(this, second, "READY>"));
+        let (from, to) = (text_cell(cx, first, 0, 1.2), text_cell(cx, first, 0, 3.8));
+        drag(cx, from, to);
+
+        let (from, to) = (text_cell(cx, second, 0, 0.2), text_cell(cx, second, 0, 1.8));
+        drag(cx, from, to);
+        assert_eq!(selections(&view, cx), ["RE"]);
+
+        let position = text_cell(cx, first, 0, 2.2);
+        cx.simulate_click(position, Modifiers::default());
+        assert!(selections(&view, cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn dragging_past_the_top_or_bottom_scrolls_the_pane(cx: &mut TestAppContext) {
+        let (view, pane, cx) = open_window_with_prompt(cx);
+        type_line(cx, "seq -f line-%03g 100");
+        wait_until(&view, cx, |this| shows(this, pane, "line-100"));
+        let start = text_cell(cx, pane, 5, 0.2);
+        press(cx, start, 1);
+
+        let above = start - point(px(0.0), px(300.0));
+        for _ in 0..40 {
+            drag_to(cx, above);
+        }
+        let selected = selections(&view, cx).concat();
+        assert!(selected.contains("line-040"), "{selected}");
+        assert!(!selected.contains("line-100"), "{selected}");
+
+        let below = start + point(px(0.0), px(2000.0));
+        for _ in 0..60 {
+            drag_to(cx, below);
+        }
+        let selected = selections(&view, cx).concat();
+        assert!(selected.contains("line-100"), "{selected}");
+        assert!(!selected.contains("line-040"), "{selected}");
     }
 }
