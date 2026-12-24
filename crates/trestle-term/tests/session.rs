@@ -718,13 +718,16 @@ fn a_command_runs_in_the_c_shells() {
 fn a_line_is_marked_as_pasted_only_when_the_program_asks_for_it() {
     for (setup, expected) in [
         ("printf '\\033[?2004h'", "^[[200~one[201~two^[[201~"),
-        ("true", "one^[[201~two"),
+        ("true", "one^[[201~^C^Ztwo"),
     ] {
         let home = TestHome::new();
-        let session = spawn_script(&home, &format!("{setup}; stty -echo; echo READY; cat -v"));
+        let session = spawn_script(
+            &home,
+            &format!("{setup}; stty -echo -isig -icanon -ixon; echo READY; cat -v"),
+        );
         wait_for_marker(&session, "READY");
 
-        session.send_line("one\x1b[201~two");
+        session.send_line("one\x1b[201~\x03\x1atwo");
 
         let lines = wait_for_marker(&session, "two");
         assert!(lines.iter().any(|line| line == expected), "{lines:?}");
