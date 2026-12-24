@@ -1,4 +1,5 @@
 use super::*;
+use crate::tab_row::{TAB_MAX_WIDTH, id_label};
 
 fn start_long_named_shell(config: SessionConfig) -> io::Result<Session> {
     start_shell_named("a-program-with-a-very-long-name", config)
