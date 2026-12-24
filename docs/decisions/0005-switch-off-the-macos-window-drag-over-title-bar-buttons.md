@@ -14,7 +14,7 @@ GPUI 0.3.0 can hand title bar dragging to the app, which then calls `Window::sta
 
 - macOS keeps dragging the window.
 - While the pointer is over the title bar buttons, `trestle-app` sets the macOS window's `movable` property to false. It sets it back to true when the pointer leaves them.
-- The code is in `crates/trestle-app/src/window_drag.rs`. It is the only place in `trestle-app` that calls macOS directly.
+- The code is in `crates/trestle-app/src/window_drag.rs`. It was the only place in `trestle-app` that called macOS directly until decision 0007.
 - `trestle-app` depends on `objc2` and `raw-window-handle` for this, pinned to the versions GPUI already uses.
 
 ## Alternatives considered

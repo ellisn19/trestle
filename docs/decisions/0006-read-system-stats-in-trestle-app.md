@@ -21,5 +21,5 @@ The title bar shows CPU and memory use for the whole Mac. Reading them does not 
 
 ## Consequences
 
-- `trestle-app` has one module of logic that does not draw anything.
+- `trestle-app` has a module of logic that does not draw anything. Decision 0007 adds a second.
 - When GPUI is updated, check that the pinned version still matches the one in Cargo.lock.

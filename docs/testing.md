@@ -242,6 +242,21 @@ Run by hand after changes to the colours, the line drawings, the bridge, or the 
 
 **Not tested yet:** step 9. Turning off `NSHighResolutionCapable` in a copy of the app bundle did not lower the resolution. A window test checks that the ticks stay clear of the text at normal resolution, but not how the lines look.
 
+## Spotify check (issue #35)
+
+Run by hand after changes to the track, the bars, or the title bar. A script can stand in for Spotify by sending the distributed notification `com.spotify.client.PlaybackStateChanged` with the texts `Player State`, `Name`, and `Artist`. Record the result below with the date and commit.
+
+1. Start the app. Expect no track, and no permission prompt from macOS.
+2. Send a playing track. Expect its name and artist in capitals to the left of the CPU and memory display, with five moving bars.
+3. Send the same track paused. Expect dimmer text, and five dots in place of the bars. Send it playing again. Expect the bars to move.
+4. Send a stopped message. Expect the track and the bars to go.
+5. Send a track with a very long name. Expect it to end in `…`.
+6. Make the window narrower. Expect the bars to stay beside the text, then the track to go while CPU and memory still show. Make it wider. Expect both back.
+7. Drag the window by the track. Expect the window to move.
+8. Send a playing track, then quit an application whose bundle id is `com.spotify.client`. Expect the track to go.
+9. Leave a track playing for a minute. Expect Trestle's CPU use to stay close to what it is with no track.
+10. Play, pause, and skip in the real Spotify. Expect the title bar to follow.
+
 ## Title bar check (issue #12)
 
 Run by hand after changes to the title bar or its buttons. Scripted mouse events work if they are posted at the system level. Record the result below with the date and commit.
