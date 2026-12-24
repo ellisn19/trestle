@@ -20,3 +20,5 @@ trestle-term = { path = "../trestle-term" }
 
 [dev-dependencies]
 gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui_platform = { version = "=0.3.0", features = ["font-kit", "test-support"] }
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit", "test-support"] }
