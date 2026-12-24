@@ -1,4 +1,5 @@
 mod images;
+mod support;
 
 use super::*;
 use gpui::{Entity, Modifiers, OwnedMenuItem, TestAppContext, VisualTestContext};
@@ -11,15 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Instant;
+use support::*;
 use trestle_term::{Shell, TAB_ROWS, frame_body_len};
-
-fn keystroke(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> Keystroke {
-    Keystroke {
-        modifiers,
-        key: key.to_owned(),
-        key_char: key_char.map(str::to_owned),
-    }
-}
 
 fn control() -> Modifiers {
     Modifiers {
@@ -84,56 +78,14 @@ fn command_chord_is_not_sent_to_the_session() {
     assert_eq!(key_from_keystroke(&stroke), None);
 }
 
-fn start_test_shell(config: SessionConfig) -> io::Result<Session> {
-    start_shell_named("sh", config)
-}
-
 fn start_long_named_shell(config: SessionConfig) -> io::Result<Session> {
     start_shell_named("a-program-with-a-very-long-name", config)
-}
-
-fn start_shell_named(name: &str, config: SessionConfig) -> io::Result<Session> {
-    let mut args: Vec<String> = [
-        "-i",
-        "HOME=/var/empty",
-        "LC_ALL=C",
-        "PATH=/usr/bin:/bin",
-        "TERM=xterm-256color",
-        "PS1=READY>",
-    ]
-    .map(str::to_owned)
-    .into();
-    args.extend(
-        config
-            .env
-            .into_iter()
-            .map(|(key, value)| format!("{key}={value}")),
-    );
-    args.push("/bin/sh".to_owned());
-    Session::spawn(SessionConfig {
-        name: name.to_owned(),
-        command: Some(Shell::new("/usr/bin/env".to_owned(), args)),
-        working_directory: config.working_directory,
-        env: HashMap::new(),
-    })
-}
-
-fn open_window(cx: &mut TestAppContext) -> (Entity<Trestle>, &mut VisualTestContext) {
-    open_window_with(cx, start_test_shell, mpsc::channel().1)
 }
 
 fn open_window_with_long_names(
     cx: &mut TestAppContext,
 ) -> (Entity<Trestle>, &mut VisualTestContext) {
     open_window_with(cx, start_long_named_shell, mpsc::channel().1)
-}
-
-fn open_window_with(
-    cx: &mut TestAppContext,
-    start_session: fn(SessionConfig) -> io::Result<Session>,
-    requests: Receiver<Pending>,
-) -> (Entity<Trestle>, &mut VisualTestContext) {
-    open_window_playing(cx, start_session, requests, mpsc::channel().1)
 }
 
 fn open_window_saving_in<'a>(
@@ -143,112 +95,6 @@ fn open_window_saving_in<'a>(
     let saved_palette = SavedPalette::beside(&dir.socket());
     let (requests, tracks) = (mpsc::channel().1, mpsc::channel().1);
     open_test_window(cx, start_test_shell, requests, tracks, saved_palette)
-}
-
-fn open_window_playing(
-    cx: &mut TestAppContext,
-    start_session: fn(SessionConfig) -> io::Result<Session>,
-    requests: Receiver<Pending>,
-    tracks: Receiver<Option<Track>>,
-) -> (Entity<Trestle>, &mut VisualTestContext) {
-    let nowhere = SavedPalette::beside(Path::new("/dev/null/trestle.sock"));
-    open_test_window(cx, start_session, requests, tracks, nowhere)
-}
-
-fn open_test_window(
-    cx: &mut TestAppContext,
-    start_session: fn(SessionConfig) -> io::Result<Session>,
-    requests: Receiver<Pending>,
-    tracks: Receiver<Option<Track>>,
-    saved_palette: SavedPalette,
-) -> (Entity<Trestle>, &mut VisualTestContext) {
-    cx.update(bind_keys);
-    let (view, cx) = cx.add_window_view(|window, cx| {
-        Trestle::new(start_session, requests, tracks, saved_palette, window, cx)
-    });
-    cx.simulate_resize(size(px(800.), px(600.)));
-    cx.run_until_parked();
-    (view, cx)
-}
-
-fn wait_until(
-    view: &Entity<Trestle>,
-    cx: &mut VisualTestContext,
-    condition: impl Fn(&Trestle) -> bool,
-) {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while !view.read_with(cx, |this, _| condition(this)) {
-        if Instant::now() >= deadline {
-            let screens = view.read_with(cx, |this, _| {
-                this.sessions
-                    .entries()
-                    .iter()
-                    .map(|entry| entry.value().screen_lines())
-                    .collect::<Vec<_>>()
-            });
-            panic!("condition not met within 5 seconds; screens: {screens:?}");
-        }
-        thread::sleep(Duration::from_millis(5));
-        cx.executor().advance_clock(REFRESH_INTERVAL);
-        cx.run_until_parked();
-    }
-}
-
-fn shows(this: &Trestle, session: SessionId, text: &str) -> bool {
-    this.sessions.get(session).is_some_and(|session| {
-        session
-            .screen_lines()
-            .iter()
-            .any(|line| line.contains(text))
-    })
-}
-
-fn type_line(cx: &mut VisualTestContext, text: &str) {
-    let window = cx.update(|window, _| window.window_handle());
-    for character in text.chars().map(String::from) {
-        cx.dispatch_keystroke(
-            window,
-            keystroke(&character, Some(&character), Modifiers::default()),
-        );
-    }
-    cx.simulate_keystrokes("enter");
-}
-
-fn click(cx: &mut VisualTestContext, x: f32, y: f32) {
-    cx.simulate_click(point(px(x), px(y)), Modifiers::default());
-}
-
-fn selected_index(this: &Trestle) -> Option<usize> {
-    let selected = this.tabs.selected()?.id();
-    this.tabs
-        .entries()
-        .iter()
-        .position(|entry| entry.id() == selected)
-}
-
-fn panes(this: &Trestle) -> Vec<SessionId> {
-    this.selected_tab()
-        .map(|tree| tree.panes().into_iter().map(Pane::selected).collect())
-        .unwrap_or_default()
-}
-
-fn pane_tabs(this: &Trestle) -> Vec<Vec<SessionId>> {
-    this.selected_tab()
-        .map(|tree| {
-            tree.panes()
-                .into_iter()
-                .map(|pane| pane.sessions().to_vec())
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn pane_element(pane: SessionId, part: &str) -> &'static str {
-    format!("pane-{pane}-{part}").leak()
-}
-
-fn focused(this: &Trestle) -> Option<SessionId> {
-    this.selected_tab().map(PaneTree::focused)
 }
 
 #[gpui::test]
@@ -995,11 +841,6 @@ fn split_panes_share_the_grid_and_follow_window_size(cx: &mut TestAppContext) {
     assert!(wide_left.0 > left_size.0 && wide_right.0 > right_size.0);
 }
 
-fn click_element(cx: &mut VisualTestContext, name: &'static str) {
-    let bounds = cx.debug_bounds(name).expect("element is on screen");
-    cx.simulate_click(bounds.center(), Modifiers::default());
-}
-
 #[gpui::test]
 fn the_toggle_hides_and_restores_the_sidebar_with_the_terminal_grid(cx: &mut TestAppContext) {
     let (view, cx) = open_window(cx);
@@ -1523,10 +1364,6 @@ fn a_background_tab_that_exits_stays_finished_until_closed(cx: &mut TestAppConte
         1
     );
     assert!(view.read_with(cx, |this, _| this.sessions.get(session).is_none()));
-}
-
-fn handle(view: &Entity<Trestle>, cx: &mut VisualTestContext, request: Request) -> Reply {
-    view.update(cx, |this, cx| this.handle_request(&request, cx))
 }
 
 fn open_in_background(
