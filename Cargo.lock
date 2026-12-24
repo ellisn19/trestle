@@ -5192,11 +5192,16 @@ checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 
 [[package]]
 name = "trestle-app"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "gpui",
  "gpui_platform",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "sysinfo",
  "trestle-term",
@@ -5204,18 +5209,18 @@ dependencies = [
 
 [[package]]
 name = "trestle-cli"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "trestle-core",
 ]
 
 [[package]]
 name = "trestle-core"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "trestle-term"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "alacritty_terminal",
  "libc",

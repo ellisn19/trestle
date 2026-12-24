@@ -1,18 +1,21 @@
 mod drawing;
 mod look;
+mod sound_bars;
+mod spotify;
 mod system_stats;
 mod window_drag;
 
 use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::Receiver;
+use std::rc::Rc;
+use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
 use drawing::{
     BRIDGE_HEIGHT, STATS_WIDTH, bridge, close_symbol, paint_shape, plus_symbol, stats_view, tick,
-    toggle_symbol,
+    toggle_symbol, track_view,
 };
 use gpui::{
     Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, KeyBinding,
@@ -23,11 +26,13 @@ use gpui::{
 };
 use gpui_platform::application;
 use look::{bar_colour, outline_colour, status_colour};
+use sound_bars::SoundBars;
+use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
     ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
     Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
-    Status, close_sessions, colour_value, command_shell, default_name, grid_size, junctions,
+    Status, Track, close_sessions, colour_value, command_shell, default_name, grid_size, junctions,
     key_bytes, rows_leave_room, runs, socket_path,
 };
 use window_drag::set_window_draggable;
@@ -51,6 +56,8 @@ const TRAFFIC_LIGHT_INSET: f32 = 80.0;
 const TITLE_BUTTONS_WIDTH: f32 = 52.0;
 const TITLE_BAR_PADDING: f32 = 8.0;
 const STATS_GAP: f32 = 16.0;
+const TRACK_MIN_WIDTH: f32 = 120.0;
+const TRACK_MAX_WIDTH: f32 = 260.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
 
@@ -299,6 +306,9 @@ struct TabRow {
 struct Trestle {
     start_session: fn(SessionConfig) -> io::Result<Session>,
     requests: Receiver<Pending>,
+    tracks: Receiver<Option<Track>>,
+    track: Option<Track>,
+    sound_bars: Rc<SoundBars>,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     closing: Vec<JoinHandle<()>>,
@@ -316,6 +326,7 @@ impl Trestle {
     fn new(
         start_session: fn(SessionConfig) -> io::Result<Session>,
         requests: Receiver<Pending>,
+        tracks: Receiver<Option<Track>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -333,6 +344,10 @@ impl Trestle {
                             pending.reply(reply);
                         }
                         redraw = true;
+                    }
+                    if let Some(latest) = this.tracks.try_iter().last() {
+                        redraw |= this.track != latest;
+                        this.track = latest;
                     }
                     if redraw {
                         cx.notify();
@@ -379,6 +394,9 @@ impl Trestle {
         Self {
             start_session,
             requests,
+            tracks,
+            track: None,
+            sound_bars: Rc::new(SoundBars::new()),
             sessions,
             tabs,
             closing: Vec::new(),
@@ -1046,6 +1064,18 @@ impl Render for Trestle {
         let title_bar_needs =
             TRAFFIC_LIGHT_INSET + TITLE_BUTTONS_WIDTH + STATS_GAP + STATS_WIDTH + TITLE_BAR_PADDING;
         let stats_fit = f32::from(viewport.width) >= title_bar_needs;
+        let track_room = f32::from(viewport.width) - title_bar_needs - STATS_GAP;
+        let track = self
+            .track
+            .as_ref()
+            .filter(|_| track_room >= TRACK_MIN_WIDTH)
+            .map(|track| {
+                let max_width = track_room.min(TRACK_MAX_WIDTH);
+                track_view(track, max_width, Rc::clone(&self.sound_bars))
+            });
+        if track.is_none() {
+            self.sound_bars.hide();
+        }
         let toolbar = div()
             .flex()
             .items_center()
@@ -1061,7 +1091,16 @@ impl Render for Trestle {
                 }
             })
             .child(title_bar_buttons)
-            .when(stats_fit, |bar| bar.child(stats_view(&self.stats)));
+            .when(stats_fit, |bar| {
+                bar.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(STATS_GAP))
+                        .children(track)
+                        .child(stats_view(&self.stats)),
+                )
+            });
         div()
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &NewTab, _window, cx| {
@@ -1244,6 +1283,8 @@ fn main() {
         .detach();
         bind_keys(cx);
         set_up_menu(cx);
+        let (player, tracks) = channel();
+        cx.set_global(SpotifyListener::start(player));
         let bounds = Bounds::centered(None, size(px(800.), px(600.)), cx);
         cx.open_window(
             WindowOptions {
@@ -1255,7 +1296,7 @@ fn main() {
                 }),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| Trestle::new(Session::spawn, requests, window, cx)),
+            |window, cx| cx.new(|cx| Trestle::new(Session::spawn, requests, tracks, window, cx)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
@@ -1271,7 +1312,6 @@ mod tests {
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
     use std::process::Command;
-    use std::rc::Rc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::thread;
@@ -1398,9 +1438,19 @@ mod tests {
         start_session: fn(SessionConfig) -> io::Result<Session>,
         requests: Receiver<Pending>,
     ) -> (Entity<Trestle>, &mut VisualTestContext) {
+        open_window_playing(cx, start_session, requests, mpsc::channel().1)
+    }
+
+    fn open_window_playing(
+        cx: &mut TestAppContext,
+        start_session: fn(SessionConfig) -> io::Result<Session>,
+        requests: Receiver<Pending>,
+        tracks: Receiver<Option<Track>>,
+    ) -> (Entity<Trestle>, &mut VisualTestContext) {
         cx.update(bind_keys);
-        let (view, cx) =
-            cx.add_window_view(|window, cx| Trestle::new(start_session, requests, window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| {
+            Trestle::new(start_session, requests, tracks, window, cx)
+        });
         cx.simulate_resize(size(px(800.), px(600.)));
         cx.run_until_parked();
         (view, cx)
@@ -2346,6 +2396,58 @@ mod tests {
                 assert!(stats.right() <= px(width));
                 assert!(stats.bottom() <= px(TOOLBAR_HEIGHT));
             }
+        }
+    }
+
+    fn show_track(
+        cx: &mut VisualTestContext,
+        player: &mpsc::Sender<Option<Track>>,
+        track: Option<Track>,
+    ) -> Option<Bounds<Pixels>> {
+        player.send(track).expect("the window is open");
+        cx.executor().advance_clock(REFRESH_INTERVAL);
+        cx.run_until_parked();
+        cx.debug_bounds("track")
+    }
+
+    #[gpui::test]
+    fn the_track_shows_between_the_buttons_and_the_stats_until_playback_stops(
+        cx: &mut TestAppContext,
+    ) {
+        let (player, tracks) = mpsc::channel();
+        let (_view, cx) = open_window_playing(cx, start_test_shell, mpsc::channel().1, tracks);
+        assert!(cx.debug_bounds("track").is_none());
+
+        for state in ["Playing", "Paused"] {
+            let track = show_track(cx, &player, Track::new(state, "Song", "Band"))
+                .expect("the track is drawn");
+            let button = cx
+                .debug_bounds("title-new-vertical-tab")
+                .expect("the button is drawn");
+            let stats = cx.debug_bounds("system-stats").expect("stats are drawn");
+            assert!(track.left() > button.right());
+            assert_eq!(track.right() + px(STATS_GAP), stats.left());
+            assert!(track.bottom() <= px(TOOLBAR_HEIGHT));
+        }
+
+        assert_eq!(show_track(cx, &player, None), None);
+        assert!(cx.debug_bounds("system-stats").is_some());
+    }
+
+    #[gpui::test]
+    fn a_long_track_is_cut_short_and_hides_before_the_stats(cx: &mut TestAppContext) {
+        let (player, tracks) = mpsc::channel();
+        let (_view, cx) = open_window_playing(cx, start_test_shell, mpsc::channel().1, tracks);
+        let long = Track::new("Playing", &"A Very Long Song Name ".repeat(9), "Band");
+        let track = show_track(cx, &player, long).expect("the track is drawn");
+        assert_eq!(track.size.width, px(260.));
+
+        for (width, track_width) in [(684., Some(260.)), (544., Some(120.)), (543., None)] {
+            cx.simulate_resize(size(px(width), px(600.)));
+            cx.run_until_parked();
+            let track = cx.debug_bounds("track").map(|track| track.size.width);
+            assert_eq!(track, track_width.map(px), "{width} points wide");
+            assert!(cx.debug_bounds("system-stats").is_some());
         }
     }
 
