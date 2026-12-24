@@ -29,7 +29,7 @@ crates/
 - **Unit tests** sit in `#[cfg(test)] mod tests` at the bottom of the module they test. They can reach private items.
 - **Integration tests** sit in `crates/<crate>/tests/`. They use only the public API. Conformance and PTY tests go in `crates/trestle-term/tests/`. CLI tests go in `crates/trestle-cli/tests/` and use `env!("CARGO_BIN_EXE_<name>")` to run the built binary.
 - **Fixtures** live in `crates/<crate>/tests/fixtures/`. Conformance inputs are raw byte files (`.bin`) with a matching expected-state file (`.expected.txt` or a Rust table in the test). Fixtures are checked in and never generated at test time. The test that uses a fixture names it after what it covers, so no comment is needed.
-- **Window tests** sit in `mod tests` in `crates/trestle-app/src/main.rs`, because a binary crate has no public API for a `tests/` directory to use. They need GPUI's `test-support` feature, which is a dev-dependency only.
+- **Window tests** sit in `crates/trestle-app/src/tests/`, in one file for each kind of behaviour, such as `tabs.rs` or `closing.rs`. Helpers that several of them use are in `support.rs`. They are inside the crate because a binary crate has no public API for a `tests/` directory to use. They need GPUI's `test-support` feature, which is a dev-dependency only.
 - **Image tests** sit in `crates/trestle-app/src/tests/images.rs`, a module inside `mod tests`, so they can use the private view and the test shell.
 - **trestle-app** draws and passes on events. Logic that does not need GPUI is pushed down into `trestle-core` or `trestle-term` and tested there.
 
