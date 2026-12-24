@@ -30,10 +30,10 @@ use sound_bars::SoundBars;
 use spotify::SpotifyListener;
 use system_stats::SystemStats;
 use trestle_term::{
-    ControlServer, Direction, Key, Pane, PaneCell, PaneMap, PaneTree, Pending, Rect, Reply,
-    Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList, SessionSummary, Split,
-    Status, Track, close_sessions, colour_value, command_shell, default_name, grid_size, junctions,
-    key_bytes, rows_leave_room, runs, socket_path,
+    ControlServer, DEFAULT_PALETTE, Direction, Key, Palette, Pane, PaneCell, PaneMap, PaneTree,
+    Pending, Rect, Reply, Request, SOCKET_ENV_VAR, Session, SessionConfig, SessionId, SessionList,
+    SessionSummary, Split, Status, Track, close_sessions, colour_value, command_shell,
+    default_name, grid_size, junctions, key_bytes, rows_leave_room, runs, socket_path,
 };
 use window_drag::set_window_draggable;
 
@@ -309,6 +309,7 @@ struct Trestle {
     tracks: Receiver<Option<Track>>,
     track: Option<Track>,
     sound_bars: Rc<SoundBars>,
+    palette: &'static Palette,
     sessions: SessionList<Session>,
     tabs: SessionList<PaneTree>,
     closing: Vec<JoinHandle<()>>,
@@ -397,6 +398,7 @@ impl Trestle {
             tracks,
             track: None,
             sound_bars: Rc::new(SoundBars::new()),
+            palette: DEFAULT_PALETTE,
             sessions,
             tabs,
             closing: Vec::new(),
@@ -868,6 +870,7 @@ impl Trestle {
 
 impl Render for Trestle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.palette;
         let cell_width = terminal_cell_width(cx);
         let viewport = window.viewport_size();
         let sidebar_width = if self.tab_list_visible {
@@ -927,8 +930,8 @@ impl Render for Trestle {
                             .top(px(row as f32 * LINE_HEIGHT))
                             .w(px(cell_width))
                             .h(px(LINE_HEIGHT))
-                            .bg(rgb(colour_value(fg)))
-                            .text_color(rgb(colour_value(bg)))
+                            .bg(rgb(colour_value(fg, &palette.terminal)))
+                            .text_color(rgb(colour_value(bg, &palette.terminal)))
                             .child(character.to_string())
                     })
                 })
@@ -941,8 +944,8 @@ impl Render for Trestle {
                     .whitespace_nowrap()
                     .children(runs(row).into_iter().map(|run| {
                         div()
-                            .text_color(rgb(colour_value(run.fg)))
-                            .bg(rgb(colour_value(run.bg)))
+                            .text_color(rgb(colour_value(run.fg, &palette.terminal)))
+                            .bg(rgb(colour_value(run.bg, &palette.terminal)))
                             .child(run.text)
                     }))
             });
