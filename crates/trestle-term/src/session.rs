@@ -22,6 +22,7 @@ use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty::{self, Options, Pty, Shell};
 use alacritty_terminal::vte::ansi::{Color, Rgb};
 
+use crate::input::paste_bytes;
 use crate::selection::{CellPoint, SelectionUnit, selected_text};
 
 const LINES: usize = 24;
@@ -286,9 +287,17 @@ impl Session {
         changed
     }
 
+    pub fn paste(&self, text: &str) {
+        let marked = self.asked_for_marked_pastes();
+        self.send_input(&paste_bytes(text, marked));
+    }
+
+    fn asked_for_marked_pastes(&self) -> bool {
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn send_line(&self, text: &str) {
-        let bracketed_paste = self.term.lock().mode().contains(TermMode::BRACKETED_PASTE);
-        let line = if bracketed_paste {
+        let line = if self.asked_for_marked_pastes() {
             format!("\x1b[200~{}\x1b[201~\r", text.replace('\x1b', ""))
         } else {
             format!("{text}\r")
