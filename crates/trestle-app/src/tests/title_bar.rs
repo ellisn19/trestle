@@ -1,4 +1,5 @@
 use super::*;
+use crate::title_bar::{STATS_GAP, TRAFFIC_LIGHT_INSET};
 
 #[gpui::test]
 fn the_toggle_hides_and_restores_the_sidebar_with_the_terminal_grid(cx: &mut TestAppContext) {

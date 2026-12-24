@@ -1,6 +1,6 @@
 use super::*;
 use crate::input::{CopySelection, PasteText};
-use gpui::{ClipboardItem, Point};
+use gpui::{ClipboardItem, MouseButton, MouseDownEvent, Point};
 
 #[gpui::test]
 fn the_edit_menu_offers_copy_and_paste(cx: &mut TestAppContext) {

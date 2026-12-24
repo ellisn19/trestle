@@ -6,6 +6,7 @@ mod spotify;
 mod system_stats;
 mod tab_row;
 mod terminal;
+mod title_bar;
 mod window_drag;
 
 use std::collections::HashMap;
@@ -16,14 +17,12 @@ use std::sync::mpsc::{Receiver, channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use drawing::{STATS_WIDTH, plus_symbol, stats_view, toggle_symbol, track_view};
 use gpui::{
-    Action, App, Bounds, Context, Div, FocusHandle, HoverListenerMode, IntoElement, MouseButton,
-    MouseDownEvent, Render, ScrollHandle, TitlebarOptions, Window, WindowBounds, WindowControlArea,
-    WindowOptions, div, prelude::*, px, rgb, size,
+    App, Bounds, Context, FocusHandle, IntoElement, Render, ScrollHandle, TitlebarOptions, Window,
+    WindowBounds, WindowOptions, div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use input::{NewVerticalTab, ToggleTabList, bind_keys, handle_input, set_up_menu};
+use input::{bind_keys, handle_input, set_up_menu};
 use sidebar::SIDEBAR_WIDTH;
 use sound_bars::SoundBars;
 use spotify::SpotifyListener;
@@ -36,7 +35,6 @@ use trestle_term::{
     SessionList, SessionSummary, Split, Track, close_sessions, command_shell, default_name,
     grid_size, socket_path,
 };
-use window_drag::set_window_draggable;
 
 const SESSION_ID_ENV_VAR: &str = "TRESTLE_SESSION_ID";
 const TERMINAL_FONT: &str = "Menlo";
@@ -44,39 +42,8 @@ const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 18.0;
 const TOOLBAR_HEIGHT: f32 = 28.0;
 const BAR_THICKNESS: f32 = 2.0;
-const TRAFFIC_LIGHT_INSET: f32 = 80.0;
-const TITLE_BUTTONS_WIDTH: f32 = 52.0;
-const TITLE_BAR_PADDING: f32 = 8.0;
-const STATS_GAP: f32 = 16.0;
-const TRACK_MIN_WIDTH: f32 = 120.0;
-const TRACK_MAX_WIDTH: f32 = 260.0;
 const REFRESH_INTERVAL: Duration = Duration::from_millis(16);
 const STATS_INTERVAL: Duration = Duration::from_secs(2);
-
-fn title_bar_button(
-    name: &'static str,
-    symbol: Div,
-    action: impl Action + Clone,
-    palette: &Palette,
-) -> Div {
-    div()
-        .debug_selector(move || name.to_owned())
-        .flex()
-        .items_center()
-        .justify_center()
-        .flex_shrink_0()
-        .size(px(24.))
-        .rounded_sm()
-        .hover(|style| style.bg(rgb(palette.hover)))
-        .on_mouse_down(
-            MouseButton::Left,
-            move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
-                cx.stop_propagation();
-                window.dispatch_action(action.boxed_clone(), cx);
-            },
-        )
-        .child(symbol.debug_selector(move || format!("{name}-drawing")))
-}
 
 fn palette_names() -> Vec<String> {
     PALETTES
@@ -609,71 +576,9 @@ impl Render for Trestle {
             }
         }
         self.reveal_selected_tabs(&panes);
+        let title_bar = self.title_bar(viewport);
         let sidebar = self.sidebar(viewport, cx);
         let terminal_panes = self.terminal_panes(&panes, cell_width, cx);
-        let title_bar_buttons = div()
-            .id("title-bar-buttons")
-            .flex()
-            .gap_1()
-            .on_mouse_move(|_, window, _| set_window_draggable(window, false))
-            .on_hover(|hovered, window, _| {
-                if !hovered {
-                    set_window_draggable(window, true);
-                }
-            })
-            .hover_listener_mode(HoverListenerMode::InputModalityIndependent)
-            .child(title_bar_button(
-                "title-tab-list-toggle",
-                toggle_symbol(palette),
-                ToggleTabList,
-                palette,
-            ))
-            .child(title_bar_button(
-                "title-new-vertical-tab",
-                plus_symbol(11.0, palette),
-                NewVerticalTab,
-                palette,
-            ));
-        let title_bar_needs =
-            TRAFFIC_LIGHT_INSET + TITLE_BUTTONS_WIDTH + STATS_GAP + STATS_WIDTH + TITLE_BAR_PADDING;
-        let stats_fit = f32::from(viewport.width) >= title_bar_needs;
-        let track_room = f32::from(viewport.width) - title_bar_needs - STATS_GAP;
-        let track = self
-            .track
-            .as_ref()
-            .filter(|_| track_room >= TRACK_MIN_WIDTH)
-            .map(|track| {
-                let max_width = track_room.min(TRACK_MAX_WIDTH);
-                track_view(track, max_width, Rc::clone(&self.sound_bars), palette)
-            });
-        if track.is_none() {
-            self.sound_bars.hide();
-        }
-        let toolbar = div()
-            .flex()
-            .items_center()
-            .h(px(TOOLBAR_HEIGHT))
-            .justify_between()
-            .pl(px(TRAFFIC_LIGHT_INSET))
-            .pr(px(TITLE_BAR_PADDING))
-            .bg(rgb(palette.chrome))
-            .window_control_area(WindowControlArea::Drag)
-            .on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
-                if event.click_count == 2 {
-                    window.titlebar_double_click();
-                }
-            })
-            .child(title_bar_buttons)
-            .when(stats_fit, |bar| {
-                bar.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(STATS_GAP))
-                        .children(track)
-                        .child(stats_view(&self.stats, palette)),
-                )
-            });
         handle_input(div().track_focus(&self.focus_handle), cx)
             .flex()
             .flex_col()
@@ -682,7 +587,7 @@ impl Render for Trestle {
             .font_family(TERMINAL_FONT)
             .text_size(px(FONT_SIZE))
             .line_height(px(LINE_HEIGHT))
-            .child(toolbar)
+            .child(title_bar)
             .child(
                 div()
                     .flex()
